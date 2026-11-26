@@ -3,8 +3,8 @@
 Shared Protobuf wire protocol (`sshcast.v1`), Ed25519 zero-trust application cryptography (`NodeGrant`, `NodeAuth`, end-to-end signed `SignRequest`), RFC 4252 `SSH_MSG_USERAUTH_REQUEST` payload parser, and compact `sc1_<base64>` enrollment bundle codec for the **Sshcast** Roaming SSH Agent architecture.
 
 Exported simultaneously as:
-1. **Rust crate** (`sshcast-proto`) used by [`sshcast-relay`](https://github.com/theraphim/sshcast-relay) and [`sshcast-client`](https://github.com/theraphim/sshcast-client).
-2. **Go module** (`github.com/theraphim/sshcast-proto`) used by [`sshcast-server`](https://github.com/theraphim/sshcast-server).
+1. **Rust crate** (`sshcast-proto`) used by [`sshcast-relay`](https://github.com/sshcast/sshcast-relay) and [`sshcast-client`](https://github.com/sshcast/sshcast-client).
+2. **Go module** ([`stingr.net/go/sshcast-proto`](https://github.com/sshcast/sshcast-proto)) used by [`sshcast-server`](https://github.com/sshcast/sshcast-server).
 
 ## Features
 - **Zero-Trust Edge Cryptography (`src/crypto.rs` & `pkg/auth/auth.go`):**

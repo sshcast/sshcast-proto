@@ -5,7 +5,7 @@ edition = "2021"
 build = false
 description = "Shared Protobuf definitions, Ed25519 NodeGrant cryptography, RFC 4252 SSH payload parser, and enrollment bundle codec for Sshcast"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/theraphim/sshcast-proto"
+repository = "https://github.com/sshcast/sshcast-proto"
 
 [lib]
 crate-type = ["rlib", "cdylib"]
