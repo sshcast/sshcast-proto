@@ -551,7 +551,7 @@ O/ovlk9wRix3IoPnrJfrDxYCOePLCipAMH2xbnNOPT+xA2MZg8a/tTAcFM+f9uEq
     fn test_dns_txt_parser_and_wire_codec() {
         use super::dns::{
             build_dns_txt_query, is_dns_discovery_entry, parse_dns_txt_response,
-            parse_txt_coordinator_records, txt_lookup_qname,
+            parse_txt_coordinator_records, parse_txt_swarm_records, txt_lookup_qname,
         };
 
         assert_eq!(
@@ -570,9 +570,22 @@ O/ovlk9wRix3IoPnrJfrDxYCOePLCipAMH2xbnNOPT+xA2MZg8a/tTAcFM+f9uEq
         );
 
         let kv_records = vec![
-            "v=sshcast1; coordinators=c1.sshcast.net,https://c2.sshcast.net/".to_string(),
+            "v=sshcast1; coordinators=c1.sshcast.net,https://c2.sshcast.net/; operator=op.sshcast.net".to_string(),
             "c3.sshcast.net c1.sshcast.net".to_string(),
         ];
+        let swarm = parse_txt_swarm_records(&kv_records);
+        assert_eq!(
+            swarm.servers,
+            vec![
+                "https://c1.sshcast.net".to_string(),
+                "https://c2.sshcast.net".to_string(),
+                "https://c3.sshcast.net".to_string(),
+            ]
+        );
+        assert_eq!(
+            swarm.operator_url,
+            Some("https://op.sshcast.net".to_string())
+        );
         assert_eq!(
             parse_txt_coordinator_records(&kv_records),
             vec![

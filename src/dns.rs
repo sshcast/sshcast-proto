@@ -100,15 +100,21 @@ fn push_unique(out: &mut Vec<String>, url: String) {
     }
 }
 
-/// Parses one or more DNS TXT record strings from `_sshcast.<domain>` into a deduplicated list of
-/// coordinator server URLs (`https://...`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SwarmDiscovery {
+    pub servers: Vec<String>,
+    pub operator_url: Option<String>,
+}
+
+/// Parses one or more DNS TXT record strings from `_sshcast.<domain>` into deduplicated
+/// coordinator server URLs (`https://...`) and an optional normalized operator URL.
 ///
 /// Supported TXT record formats:
-/// - Key-value format: `"v=sshcast1; coordinators=c1.sshcast.net,c2.sshcast.net"` or `"servers=https://c1.sshcast.net,https://c2.sshcast.net"`
+/// - Key-value format: `"servers=c1.sshcast.net,c2.sshcast.net; operator=https://op.sshcast.net"`
 /// - Space, comma, or semicolon separated list of hostnames or URLs: `"c1.sshcast.net c2.sshcast.net"`
 /// - Multiple TXT records, each containing one or more hostnames/URLs.
-pub fn parse_txt_coordinator_records(txt_records: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
+pub fn parse_txt_swarm_records(txt_records: &[String]) -> SwarmDiscovery {
+    let mut disc = SwarmDiscovery::default();
     for raw_record in txt_records {
         let record = raw_record.trim().trim_matches('"').trim();
         if record.is_empty() {
@@ -135,8 +141,14 @@ pub fn parse_txt_coordinator_records(txt_records: &[String]) -> Vec<String> {
                     ) {
                         for item in v.split(|c: char| c == ',' || c.is_whitespace()) {
                             if let Some(norm) = normalize_coordinator_url(item) {
-                                push_unique(&mut out, norm);
+                                push_unique(&mut disc.servers, norm);
                             }
+                        }
+                    } else if matches!(key.as_str(), "operator" | "operator_url" | "ca" | "auth")
+                        && disc.operator_url.is_none()
+                    {
+                        if let Some(norm) = normalize_coordinator_url(v) {
+                            disc.operator_url = Some(norm);
                         }
                     }
                 }
@@ -144,12 +156,18 @@ pub fn parse_txt_coordinator_records(txt_records: &[String]) -> Vec<String> {
         } else {
             for token in record.split(|c: char| c == ',' || c == ';' || c.is_whitespace()) {
                 if let Some(norm) = normalize_coordinator_url(token) {
-                    push_unique(&mut out, norm);
+                    push_unique(&mut disc.servers, norm);
                 }
             }
         }
     }
-    out
+    disc
+}
+
+/// Parses one or more DNS TXT record strings from `_sshcast.<domain>` into a deduplicated list of
+/// coordinator server URLs (`https://...`).
+pub fn parse_txt_coordinator_records(txt_records: &[String]) -> Vec<String> {
+    parse_txt_swarm_records(txt_records).servers
 }
 
 /// Builds an RFC 1035 DNS query packet for `QTYPE = TXT (16), QCLASS = IN (1)`.
@@ -414,9 +432,59 @@ pub fn query_dns_txt(domain_or_qname: &str, timeout: Duration) -> Result<Vec<Str
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn dns_cache() -> &'static Mutex<HashMap<String, Vec<String>>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+fn dns_cache() -> &'static Mutex<HashMap<String, SwarmDiscovery>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, SwarmDiscovery>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Resolves a list of configured coordinator server entries (which may mix explicit `https://...`
+/// URLs and DNS discovery domains such as `"sshcast.net"` resolved via `_sshcast.sshcast.net` TXT records)
+/// into concrete coordinator endpoint URLs and an optional discovered operator URL.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_swarm_discovery(entries: &[String]) -> SwarmDiscovery {
+    let mut out = SwarmDiscovery::default();
+    for entry in entries {
+        if let Some(domain) = is_dns_discovery_entry(entry) {
+            let qname = txt_lookup_qname(&domain);
+            if let Ok(txt_records) = query_dns_txt(&qname, Duration::from_millis(1500)) {
+                let parsed = parse_txt_swarm_records(&txt_records);
+                if !parsed.servers.is_empty() || parsed.operator_url.is_some() {
+                    if let Ok(mut guard) = dns_cache().lock() {
+                        guard.insert(qname.clone(), parsed.clone());
+                    }
+                    for url in parsed.servers {
+                        push_unique(&mut out.servers, url);
+                    }
+                    if out.operator_url.is_none() {
+                        out.operator_url = parsed.operator_url;
+                    }
+                    if !out.servers.is_empty() {
+                        continue;
+                    }
+                }
+            }
+            if let Ok(guard) = dns_cache().lock() {
+                if let Some(cached) = guard.get(&qname) {
+                    for url in &cached.servers {
+                        push_unique(&mut out.servers, url.clone());
+                    }
+                    if out.operator_url.is_none() {
+                        out.operator_url = cached.operator_url.clone();
+                    }
+                    if !cached.servers.is_empty() {
+                        continue;
+                    }
+                }
+            }
+            let fallback_host = domain.trim_start_matches(TXT_SUBDOMAIN_PREFIX);
+            if let Some(fallback_url) = normalize_coordinator_url(fallback_host) {
+                push_unique(&mut out.servers, fallback_url);
+            }
+        } else if let Some(norm) = normalize_coordinator_url(entry) {
+            push_unique(&mut out.servers, norm);
+        }
+    }
+    out
 }
 
 /// Resolves a list of configured coordinator server entries (which may mix explicit `https://...`
@@ -424,40 +492,5 @@ fn dns_cache() -> &'static Mutex<HashMap<String, Vec<String>>> {
 /// into concrete coordinator endpoint URLs.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn resolve_coordinator_servers(entries: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for entry in entries {
-        if let Some(domain) = is_dns_discovery_entry(entry) {
-            let qname = txt_lookup_qname(&domain);
-            match query_dns_txt(&qname, Duration::from_millis(1500)) {
-                Ok(txt_records) => {
-                    let parsed = parse_txt_coordinator_records(&txt_records);
-                    if !parsed.is_empty() {
-                        if let Ok(mut guard) = dns_cache().lock() {
-                            guard.insert(qname.clone(), parsed.clone());
-                        }
-                        for url in parsed {
-                            push_unique(&mut out, url);
-                        }
-                        continue;
-                    }
-                }
-                Err(_) => {}
-            }
-            if let Ok(guard) = dns_cache().lock() {
-                if let Some(cached) = guard.get(&qname) {
-                    for url in cached {
-                        push_unique(&mut out, url.clone());
-                    }
-                    continue;
-                }
-            }
-            let fallback_host = domain.trim_start_matches(TXT_SUBDOMAIN_PREFIX);
-            if let Some(fallback_url) = normalize_coordinator_url(fallback_host) {
-                push_unique(&mut out, fallback_url);
-            }
-        } else if let Some(norm) = normalize_coordinator_url(entry) {
-            push_unique(&mut out, norm);
-        }
-    }
-    out
+    resolve_swarm_discovery(entries).servers
 }

@@ -84,10 +84,17 @@ func appendUnique(out []string, url string) []string {
 	return append(out, url)
 }
 
-// ParseTXTCoordinatorRecords parses DNS TXT record strings from _sshcast.<domain> into a deduplicated
-// list of coordinator URLs (https://...).
-func ParseTXTCoordinatorRecords(txtRecords []string) []string {
-	var out []string
+// SwarmDiscovery represents coordinator server URLs and optional operator URL
+// discovered from _sshcast.<domain> DNS TXT records.
+type SwarmDiscovery struct {
+	Servers     []string
+	OperatorURL string
+}
+
+// ParseTXTSwarmRecords parses DNS TXT record strings from _sshcast.<domain> into
+// deduplicated coordinator URLs and an optional normalized OperatorURL.
+func ParseTXTSwarmRecords(txtRecords []string) SwarmDiscovery {
+	var disc SwarmDiscovery
 	for _, rawRecord := range txtRecords {
 		record := strings.TrimSpace(strings.Trim(strings.TrimSpace(rawRecord), "\""))
 		if record == "" {
@@ -110,7 +117,13 @@ func ParseTXTCoordinatorRecords(txtRecords []string) []string {
 					})
 					for _, item := range items {
 						if norm := NormalizeCoordinatorURL(item); norm != "" {
-							out = appendUnique(out, norm)
+							disc.Servers = appendUnique(disc.Servers, norm)
+						}
+					}
+				case "operator", "operator_url", "ca", "auth":
+					if disc.OperatorURL == "" {
+						if norm := NormalizeCoordinatorURL(v); norm != "" {
+							disc.OperatorURL = norm
 						}
 					}
 				}
@@ -121,48 +134,74 @@ func ParseTXTCoordinatorRecords(txtRecords []string) []string {
 			})
 			for _, token := range tokens {
 				if norm := NormalizeCoordinatorURL(token); norm != "" {
-					out = appendUnique(out, norm)
+					disc.Servers = appendUnique(disc.Servers, norm)
 				}
 			}
 		}
 	}
-	return out
+	return disc
+}
+
+// ParseTXTCoordinatorRecords parses DNS TXT record strings from _sshcast.<domain> into a deduplicated
+// list of coordinator URLs (https://...).
+func ParseTXTCoordinatorRecords(txtRecords []string) []string {
+	return ParseTXTSwarmRecords(txtRecords).Servers
+}
+
+// LookupSwarmTXT queries DNS TXT records for _sshcast.<domain> and returns SwarmDiscovery.
+func LookupSwarmTXT(ctx context.Context, domain string) (SwarmDiscovery, error) {
+	qname := TXTLookupQName(domain)
+	if qname == "" {
+		return SwarmDiscovery{}, nil
+	}
+	txts, err := net.DefaultResolver.LookupTXT(ctx, qname)
+	if err != nil {
+		return SwarmDiscovery{}, err
+	}
+	return ParseTXTSwarmRecords(txts), nil
 }
 
 // LookupCoordinatorsTXT queries DNS TXT records for _sshcast.<domain> and returns normalized coordinator URLs.
 func LookupCoordinatorsTXT(ctx context.Context, domain string) ([]string, error) {
-	qname := TXTLookupQName(domain)
-	if qname == "" {
-		return nil, nil
-	}
-	txts, err := net.DefaultResolver.LookupTXT(ctx, qname)
+	disc, err := LookupSwarmTXT(ctx, domain)
 	if err != nil {
 		return nil, err
 	}
-	return ParseTXTCoordinatorRecords(txts), nil
+	return disc.Servers, nil
+}
+
+// ResolveSwarmDiscovery resolves a slice of server entries (mixing direct URLs and DNS discovery domains)
+// into coordinator server URLs and an optional discovered OperatorURL.
+func ResolveSwarmDiscovery(ctx context.Context, entries []string) SwarmDiscovery {
+	var disc SwarmDiscovery
+	for _, entry := range entries {
+		if domain, ok := IsDNSDiscoveryEntry(entry); ok {
+			lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			found, err := LookupSwarmTXT(lookupCtx, domain)
+			cancel()
+			if err == nil && (len(found.Servers) > 0 || found.OperatorURL != "") {
+				for _, u := range found.Servers {
+					disc.Servers = appendUnique(disc.Servers, u)
+				}
+				if disc.OperatorURL == "" && found.OperatorURL != "" {
+					disc.OperatorURL = found.OperatorURL
+				}
+				if len(found.Servers) > 0 {
+					continue
+				}
+			}
+			fallbackHost := strings.TrimPrefix(domain, TXTSubdomainPrefix)
+			if norm := NormalizeCoordinatorURL(fallbackHost); norm != "" {
+				disc.Servers = appendUnique(disc.Servers, norm)
+			}
+		} else if norm := NormalizeCoordinatorURL(entry); norm != "" {
+			disc.Servers = appendUnique(disc.Servers, norm)
+		}
+	}
+	return disc
 }
 
 // ResolveCoordinatorServers resolves a slice of server entries (mixing direct URLs and DNS discovery domains).
 func ResolveCoordinatorServers(ctx context.Context, entries []string) []string {
-	var out []string
-	for _, entry := range entries {
-		if domain, ok := IsDNSDiscoveryEntry(entry); ok {
-			lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			urls, err := LookupCoordinatorsTXT(lookupCtx, domain)
-			cancel()
-			if err == nil && len(urls) > 0 {
-				for _, u := range urls {
-					out = appendUnique(out, u)
-				}
-				continue
-			}
-			fallbackHost := strings.TrimPrefix(domain, TXTSubdomainPrefix)
-			if norm := NormalizeCoordinatorURL(fallbackHost); norm != "" {
-				out = appendUnique(out, norm)
-			}
-		} else if norm := NormalizeCoordinatorURL(entry); norm != "" {
-			out = appendUnique(out, norm)
-		}
-	}
-	return out
+	return ResolveSwarmDiscovery(ctx, entries).Servers
 }

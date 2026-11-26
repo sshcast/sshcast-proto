@@ -31,3 +31,24 @@ func TestParseTXTCoordinatorRecords(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+func TestParseTXTSwarmRecordsWithOperator(t *testing.T) {
+	records := []string{
+		"servers=c1.sshcast.net,c2.sshcast.net; operator=op.sshcast.net",
+		"ca=https://ignored-second.sshcast.net",
+	}
+	disc := ParseTXTSwarmRecords(records)
+	wantServers := []string{
+		"https://c1.sshcast.net",
+		"https://c2.sshcast.net",
+	}
+	if !reflect.DeepEqual(disc.Servers, wantServers) {
+		t.Fatalf("Servers = %v, want %v", disc.Servers, wantServers)
+	}
+	if disc.OperatorURL != "https://op.sshcast.net" {
+		t.Fatalf("OperatorURL = %q, want https://op.sshcast.net", disc.OperatorURL)
+	}
+	if got := ParseTXTCoordinatorRecords(records); !reflect.DeepEqual(got, wantServers) {
+		t.Fatalf("ParseTXTCoordinatorRecords compatibility mismatch: got %v, want %v", got, wantServers)
+	}
+}
