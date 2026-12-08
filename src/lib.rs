@@ -16,14 +16,16 @@ pub mod ssh;
 mod tests {
     use super::bundle::EnrollmentBundle;
     use super::crypto::{
-        derive_user_id, sign_node_auth, sign_node_grant, sign_sign_request, verify_node_auth,
-        verify_node_grant, verify_sign_request, CryptoError, DEFAULT_MAX_CLOCK_SKEW_MS,
+        derive_user_id, format_operator_pubkey_token, format_user_pubkey_token, parse_pubkey_token,
+        sign_node_auth, sign_node_grant, sign_sign_request, verify_node_auth, verify_node_grant,
+        verify_sign_request, CryptoError, IdentitySigningKey, ALG_HYBRID_P384_MLDSA65,
+        DEFAULT_MAX_CLOCK_SKEW_MS, V2_PUBKEY_LEN, V2_SIG_LEN,
     };
     use super::ssh::{parse_public_key_blob, parse_ssh_auth_context};
     use super::v1::{
         NodeAuth, NodeGrant, NodeRole, ProcessAncestor, ProcessContext, SignRequest, SshAuthContext,
     };
-    use ed25519_dalek::SigningKey;
+    use sha2::{Digest, Sha256};
 
     fn write_ssh_bytes(buf: &mut Vec<u8>, data: &[u8]) {
         buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
@@ -32,11 +34,11 @@ mod tests {
 
     #[test]
     fn test_crypto_grant_auth_and_sign_request() {
-        let user_sk = SigningKey::from_bytes(&[0x11; 32]);
-        let relay_sk = SigningKey::from_bytes(&[0x22; 32]);
+        let user_sk = IdentitySigningKey::from_ed25519_seed(&[0x11; 32]);
+        let relay_sk = IdentitySigningKey::from_ed25519_seed(&[0x22; 32]);
 
-        let user_pk = user_sk.verifying_key().to_bytes().to_vec();
-        let relay_pk = relay_sk.verifying_key().to_bytes().to_vec();
+        let user_pk = user_sk.public_key_bytes();
+        let relay_pk = relay_sk.public_key_bytes();
 
         let mut grant = NodeGrant {
             user_id: derive_user_id(&user_pk),
@@ -174,15 +176,15 @@ mod tests {
 
     #[test]
     fn test_enrollment_bundle_roundtrip() {
-        let user_sk = SigningKey::from_bytes(&[0x11; 32]);
-        let node_sk = SigningKey::from_bytes(&[0x33; 32]);
+        let user_sk = IdentitySigningKey::from_ed25519_seed(&[0x11; 32]);
+        let node_sk = IdentitySigningKey::from_ed25519_seed(&[0x33; 32]);
 
         let mut grant = NodeGrant {
             user_id: String::new(),
             user_pubkey: Vec::new(),
             node_id: "server-x.infra.local".to_string(),
             role: NodeRole::Relay as i32,
-            node_pubkey: node_sk.verifying_key().to_bytes().to_vec(),
+            node_pubkey: node_sk.public_key_bytes(),
             issued_at_unix_sec: 1_700_000_000,
             expires_at_unix_sec: 0,
             user_signature: Vec::new(),
@@ -200,9 +202,36 @@ mod tests {
 
         let decoded = EnrollmentBundle::decode(&token).unwrap();
         assert_eq!(decoded.servers, bundle.servers);
-        assert_eq!(decoded.node_signing_key.to_bytes(), node_sk.to_bytes());
+        assert_eq!(decoded.node_signing_key.seed_bytes(), node_sk.seed_bytes());
         assert_eq!(decoded.grant, grant);
         assert!(verify_node_grant(&decoded.grant, 1_750_000_000).is_ok());
+
+        // v2 hybrid bundle roundtrip (sc2_)
+        let user_v2 = IdentitySigningKey::from_v2_master_seed(&[0x44; 48]);
+        let node_v2 = IdentitySigningKey::from_v2_master_seed(&[0x55; 48]);
+        let mut grant_v2 = NodeGrant {
+            user_id: String::new(),
+            user_pubkey: Vec::new(),
+            node_id: "relay-v2.infra.local".to_string(),
+            role: NodeRole::Relay as i32,
+            node_pubkey: node_v2.public_key_bytes(),
+            issued_at_unix_sec: 1_700_000_000,
+            expires_at_unix_sec: 0,
+            user_signature: Vec::new(),
+            user_cert: None,
+        };
+        sign_node_grant(&mut grant_v2, &user_v2);
+        let bundle_v2 = EnrollmentBundle::new(
+            vec!["https://coord1.example.com".to_string()],
+            node_v2.clone(),
+            grant_v2.clone(),
+        );
+        let token_v2 = bundle_v2.encode().unwrap();
+        assert!(token_v2.starts_with("sc2_"));
+        let decoded_v2 = EnrollmentBundle::decode(&token_v2).unwrap();
+        assert_eq!(decoded_v2.node_signing_key.seed_bytes(), node_v2.seed_bytes());
+        assert_eq!(decoded_v2.grant, grant_v2);
+        assert!(verify_node_grant(&decoded_v2.grant, 1_750_000_000).is_ok());
     }
 
     #[test]
@@ -215,16 +244,16 @@ mod tests {
         };
         use super::v1::{ZellijFrameType, ZellijTunnelFrame};
 
-        let user_sk = SigningKey::from_bytes(&[0x11; 32]);
-        let client_sk = SigningKey::from_bytes(&[0x22; 32]);
-        let relay_sk = SigningKey::from_bytes(&[0x33; 32]);
+        let user_sk = IdentitySigningKey::from_ed25519_seed(&[0x11; 32]);
+        let client_sk = IdentitySigningKey::from_ed25519_seed(&[0x22; 32]);
+        let relay_sk = IdentitySigningKey::from_ed25519_seed(&[0x33; 32]);
 
         let mut client_grant = NodeGrant {
             user_id: String::new(),
             user_pubkey: Vec::new(),
             node_id: "bandura".to_string(),
             role: NodeRole::Client as i32,
-            node_pubkey: client_sk.verifying_key().to_bytes().to_vec(),
+            node_pubkey: client_sk.public_key_bytes(),
             issued_at_unix_sec: 1_700_000_000,
             expires_at_unix_sec: 0,
             user_signature: Vec::new(),
@@ -237,7 +266,7 @@ mod tests {
             user_pubkey: Vec::new(),
             node_id: "sunduk.stingr.net".to_string(),
             role: NodeRole::Relay as i32,
-            node_pubkey: relay_sk.verifying_key().to_bytes().to_vec(),
+            node_pubkey: relay_sk.public_key_bytes(),
             issued_at_unix_sec: 1_700_000_000,
             expires_at_unix_sec: 0,
             user_signature: Vec::new(),
@@ -626,10 +655,10 @@ O/ovlk9wRix3IoPnrJfrDxYCOePLCipAMH2xbnNOPT+xA2MZg8a/tTAcFM+f9uEq
         use super::crypto::{sign_user_cert, verify_user_cert};
         use super::v1::UserCert;
 
-        let op_sk = SigningKey::from_bytes(&[0x55; 32]);
-        let user_sk = SigningKey::from_bytes(&[0x11; 32]);
-        let node_sk = SigningKey::from_bytes(&[0x22; 32]);
-        let user_pk = user_sk.verifying_key().to_bytes().to_vec();
+        let op_sk = IdentitySigningKey::from_ed25519_seed(&[0x55; 32]);
+        let user_sk = IdentitySigningKey::from_ed25519_seed(&[0x11; 32]);
+        let node_sk = IdentitySigningKey::from_ed25519_seed(&[0x22; 32]);
+        let user_pk = user_sk.public_key_bytes();
 
         let mut cert = UserCert {
             user_id: derive_user_id(&user_pk),
@@ -652,7 +681,7 @@ O/ovlk9wRix3IoPnrJfrDxYCOePLCipAMH2xbnNOPT+xA2MZg8a/tTAcFM+f9uEq
             user_pubkey: Vec::new(),
             node_id: "macbook".to_string(),
             role: NodeRole::Client as i32,
-            node_pubkey: node_sk.verifying_key().to_bytes().to_vec(),
+            node_pubkey: node_sk.public_key_bytes(),
             issued_at_unix_sec: 1_700_000_000,
             expires_at_unix_sec: 0,
             user_signature: Vec::new(),
@@ -895,5 +924,188 @@ O/ovlk9wRix3IoPnrJfrDxYCOePLCipAMH2xbnNOPT+xA2MZg8a/tTAcFM+f9uEq
         ));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_v2_hybrid_identity_signing_verification_and_tokens() {
+        use super::bundle::{decode_user_cert_token, encode_user_cert_token};
+        use super::crypto::{sign_user_cert, sign_zellij_tunnel_frame, verify_user_cert, verify_zellij_tunnel_frame};
+        use super::v1::{UserCert, ZellijFrameType, ZellijTunnelFrame};
+
+        let op_sk = IdentitySigningKey::from_v2_master_seed(&[0x55; 48]);
+        let user_sk = IdentitySigningKey::from_v2_master_seed(&[0x11; 48]);
+        let relay_sk = IdentitySigningKey::from_v2_master_seed(&[0x22; 48]);
+        let client_sk = IdentitySigningKey::from_v2_master_seed(&[0x33; 48]);
+
+        let op_pk = op_sk.public_key_bytes();
+        let user_pk = user_sk.public_key_bytes();
+        let relay_pk = relay_sk.public_key_bytes();
+        assert_eq!(op_pk.len(), V2_PUBKEY_LEN);
+        assert_eq!(op_pk[0], ALG_HYBRID_P384_MLDSA65);
+        assert_eq!(user_pk.len(), V2_PUBKEY_LEN);
+
+        // Token formatting & parsing
+        let user_tok = format_user_pubkey_token(&user_pk).unwrap();
+        assert!(user_tok.starts_with("sc_pub2_"));
+        assert_eq!(parse_pubkey_token(&user_tok).unwrap(), user_pk);
+
+        let op_tok = format_operator_pubkey_token(&op_pk).unwrap();
+        assert!(op_tok.starts_with("sc_op_pub2_"));
+        assert_eq!(parse_pubkey_token(&op_tok).unwrap(), op_pk);
+
+        // Print SHA-256 of deterministic user_pk and user_id for cross-language Go parity
+        let user_pk_sha = hex::encode(Sha256::digest(&user_pk));
+        assert_eq!(
+            user_pk_sha,
+            "03b6ebf3b142dcb93ae35cfec2bc363bd3a18abfd1fd4356fd853b0cb0113538"
+        );
+        let uid = derive_user_id(&user_pk);
+        assert_eq!(uid, "sc_u_33828677bd90d0e5908dd9118d51db2c");
+        let cross_sig = user_sk.sign(b"sshcast-cross-lang-v2");
+        assert_eq!(cross_sig.len(), V2_SIG_LEN);
+        assert!(super::crypto::verify_signature_bytes(&user_pk, b"sshcast-cross-lang-v2", &cross_sig).is_ok());
+        assert_eq!(cross_sig[0], ALG_HYBRID_P384_MLDSA65);
+        assert_eq!(
+            cross_sig[1 + 96..].len(),
+            super::crypto::V2_MLDSA65_SIG_LEN
+        );
+
+        // Seed roundtrip
+        let seed_bytes = user_sk.seed_bytes();
+        assert_eq!(seed_bytes.len(), 49);
+        let reparsed_sk = IdentitySigningKey::from_seed_bytes(&seed_bytes).unwrap();
+        assert_eq!(reparsed_sk.public_key_bytes(), user_pk);
+
+        let mut cert = UserCert {
+            user_id: uid.clone(),
+            user_pubkey: user_pk.clone(),
+            operator_pubkey: Vec::new(),
+            issued_at_unix_sec: 1_700_000_000,
+            expires_at_unix_sec: 1_800_000_000,
+            operator_signature: Vec::new(),
+        };
+        sign_user_cert(&mut cert, &op_sk);
+        assert_eq!(cert.operator_signature.len(), V2_SIG_LEN);
+        assert!(verify_user_cert(&cert, &user_pk, 1_750_000_000).is_ok());
+
+        // Flip 1 bit in P-384 half of signature -> must fail
+        let mut bad_p384_cert = cert.clone();
+        bad_p384_cert.operator_signature[1] ^= 0x01;
+        assert_eq!(
+            verify_user_cert(&bad_p384_cert, &user_pk, 1_750_000_000),
+            Err(CryptoError::InvalidUserCertSignature)
+        );
+
+        // Flip 1 bit in ML-DSA-65 half of signature -> must fail
+        let mut bad_mldsa_cert = cert.clone();
+        bad_mldsa_cert.operator_signature[1 + 96 + 10] ^= 0x01;
+        assert_eq!(
+            verify_user_cert(&bad_mldsa_cert, &user_pk, 1_750_000_000),
+            Err(CryptoError::InvalidUserCertSignature)
+        );
+
+        let cert_tok = encode_user_cert_token(&cert);
+        let decoded_cert = decode_user_cert_token(&cert_tok).unwrap();
+
+        let mut relay_grant = NodeGrant {
+            user_id: uid.clone(),
+            user_pubkey: user_pk.clone(),
+            node_id: "relay-v2.local".to_string(),
+            role: NodeRole::Relay as i32,
+            node_pubkey: relay_pk.clone(),
+            issued_at_unix_sec: 1_700_000_000,
+            expires_at_unix_sec: 1_800_000_000,
+            user_signature: Vec::new(),
+            user_cert: Some(decoded_cert),
+        };
+        sign_node_grant(&mut relay_grant, &user_sk);
+        assert_eq!(relay_grant.user_signature.len(), V2_SIG_LEN);
+        assert!(verify_node_grant(&relay_grant, 1_750_000_000).is_ok());
+
+        let auth = super::crypto::create_node_auth_with_nonce(
+            relay_grant.clone(),
+            &relay_sk,
+            1_750_000_000_000,
+            vec![9; 16],
+        )
+        .unwrap();
+        assert_eq!(auth.node_signature.len(), V2_SIG_LEN);
+        assert!(verify_node_auth(
+            &auth,
+            Some(NodeRole::Relay),
+            1_750_000_005_000,
+            DEFAULT_MAX_CLOCK_SKEW_MS
+        )
+        .is_ok());
+
+        let mut sreq = SignRequest {
+            request_id: "req-v2-1".to_string(),
+            timestamp_unix_ms: 1_750_000_000_000,
+            key_blob: b"ecdsa-sha2-nistp384-blob".to_vec(),
+            data: b"challenge-v2".to_vec(),
+            flags: 0,
+            process_context: Some(ProcessContext {
+                hostname: "relay-v2.local".to_string(),
+                uid: 1000,
+                pid: 777,
+                comm: "ssh".to_string(),
+                cmdline: "ssh host".to_string(),
+                cwd: "/tmp".to_string(),
+                ancestors: Vec::new(),
+            }),
+            ssh_auth_context: None,
+            relay_grant: Some(relay_grant.clone()),
+            relay_signature: Vec::new(),
+            auth: Some(auth.clone()),
+        };
+        sign_sign_request(&mut sreq, &relay_sk).unwrap();
+        assert_eq!(sreq.relay_signature.len(), V2_SIG_LEN);
+        assert!(verify_sign_request(&sreq, 1_750_000_000).is_ok());
+
+        // Tamper ML-DSA half of SignRequest -> fail
+        let mut bad_sreq = sreq.clone();
+        bad_sreq.relay_signature[200] ^= 0x80;
+        assert_eq!(
+            verify_sign_request(&bad_sreq, 1_750_000_000),
+            Err(CryptoError::InvalidRelaySignature)
+        );
+
+        // Mixed v1 user root + v2 client node grant & Zellij frame
+        let mixed_user_v1 = IdentitySigningKey::from_ed25519_seed(&[0x77; 32]);
+        let mut mixed_client_grant = NodeGrant {
+            user_id: String::new(),
+            user_pubkey: Vec::new(),
+            node_id: "mixed-client".to_string(),
+            role: NodeRole::Client as i32,
+            node_pubkey: client_sk.public_key_bytes(),
+            issued_at_unix_sec: 1_700_000_000,
+            expires_at_unix_sec: 0,
+            user_signature: Vec::new(),
+            user_cert: None,
+        };
+        sign_node_grant(&mut mixed_client_grant, &mixed_user_v1);
+        assert_eq!(mixed_client_grant.user_signature.len(), 64);
+        assert!(verify_node_grant(&mixed_client_grant, 1_750_000_000).is_ok());
+
+        let mut zf = ZellijTunnelFrame {
+            tunnel_id: "t-v2".to_string(),
+            relay_node_id: "relay-v2.local".to_string(),
+            client_node_id: "mixed-client".to_string(),
+            frame_type: ZellijFrameType::Open as i32,
+            payload: b"hello".to_vec(),
+            error_message: String::new(),
+            sender_grant: Some(mixed_client_grant),
+            sender_signature: Vec::new(),
+        };
+        sign_zellij_tunnel_frame(&mut zf, &client_sk).unwrap();
+        assert_eq!(zf.sender_signature.len(), V2_SIG_LEN);
+        assert!(verify_zellij_tunnel_frame(
+            &zf,
+            NodeRole::Client,
+            &mixed_user_v1.public_key_bytes(),
+            1_750_000_000
+        )
+        .is_ok());
+
     }
 }

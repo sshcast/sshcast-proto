@@ -3,7 +3,7 @@ name = "sshcast-proto"
 version = "0.1.0"
 edition = "2021"
 build = false
-description = "Shared Protobuf definitions, Ed25519 NodeGrant cryptography, RFC 4252 SSH payload parser, and enrollment bundle codec for Sshcast"
+description = "Shared Protobuf definitions, Hybrid P-384 + ML-DSA-65 / Ed25519 NodeGrant cryptography, RFC 4252 SSH payload parser, and enrollment bundle codec for Sshcast"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/sshcast/sshcast-proto"
 
@@ -14,7 +14,8 @@ crate-type = ["rlib", "cdylib"]
 base64 = "0.22"
 ed25519-dalek = "2"
 hex = "0.4"
-p384 = { version = "0.14", default-features = false, features = ["ecdsa", "alloc"] }
+ml-dsa = { version = "0.1", default-features = false, features = ["alloc", "zeroize"] }
+p384 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh", "alloc"] }
 p521 = { version = "0.14", default-features = false, features = ["ecdsa", "alloc"] }
 prost = "0.13"
 serde = { version = "1", features = ["derive"] }

@@ -1,14 +1,40 @@
 use crate::v1::{NodeAuth, NodeGrant, NodeRole, SignRequest, UserCert, ZellijTunnelFrame};
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ml_dsa::{EncodedVerifyingKey, MlDsa65};
+use p384::elliptic_curve::zeroize::{Zeroize, Zeroizing};
 #[cfg(not(target_arch = "wasm32"))]
 use rand::RngCore;
+use sha2::{Digest, Sha256, Sha512};
 use thiserror::Error;
+
+pub const ALG_HYBRID_P384_MLDSA65: u8 = 0x02;
+pub const V2_MASTER_SEED_LEN: usize = 48;
+pub const V2_SEED_LEN: usize = 1 + V2_MASTER_SEED_LEN; // 49
+pub const V2_P384_PUBKEY_LEN: usize = 97;
+pub const V2_MLDSA65_PUBKEY_LEN: usize = 1952;
+pub const V2_PUBKEY_LEN: usize = 1 + V2_P384_PUBKEY_LEN + V2_MLDSA65_PUBKEY_LEN; // 2050
+pub const V2_P384_SIG_LEN: usize = 96;
+pub const V2_MLDSA65_SIG_LEN: usize = 3309;
+pub const V2_SIG_LEN: usize = 1 + V2_P384_SIG_LEN + V2_MLDSA65_SIG_LEN; // 3406
+
+pub const USER_PUBKEY_PREFIX_V1: &str = "sc_pub_";
+pub const USER_PUBKEY_PREFIX_V2: &str = "sc_pub2_";
+pub const OPERATOR_PUBKEY_PREFIX_V1: &str = "sc_op_pub_";
+pub const OPERATOR_PUBKEY_PREFIX_V2: &str = "sc_op_pub2_";
 
 pub const DOMAIN_USER_CERT: &[u8] = b"sshcast-user-cert-v1\x00";
 pub const DOMAIN_NODE_GRANT: &[u8] = b"sshcast-node-grant-v1\x00";
 pub const DOMAIN_NODE_AUTH: &[u8] = b"sshcast-rpc-auth-v1\x00";
 pub const DOMAIN_SIGN_REQUEST: &[u8] = b"sshcast-sign-request-v1\x00";
 pub const DOMAIN_ZELLIJ_FRAME: &[u8] = b"sshcast-zellij-frame-v1\x00";
+
+pub const DOMAIN_USER_CERT_V2: &[u8] = b"sshcast-user-cert-v2\x00";
+pub const DOMAIN_NODE_GRANT_V2: &[u8] = b"sshcast-node-grant-v2\x00";
+pub const DOMAIN_NODE_AUTH_V2: &[u8] = b"sshcast-rpc-auth-v2\x00";
+pub const DOMAIN_SIGN_REQUEST_V2: &[u8] = b"sshcast-sign-request-v2\x00";
+pub const DOMAIN_ZELLIJ_FRAME_V2: &[u8] = b"sshcast-zellij-frame-v2\x00";
 
 pub const DEFAULT_MAX_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 
@@ -18,9 +44,11 @@ pub enum CryptoError {
     MissingGrant,
     #[error("missing user certificate")]
     MissingUserCert,
-    #[error("invalid Ed25519 public key (expected 32 bytes)")]
+    #[error("invalid public key (expected 32-byte Ed25519 or 2050-byte v2 hybrid key)")]
     InvalidPublicKey,
-    #[error("invalid Ed25519 signature (expected 64 bytes)")]
+    #[error("invalid private key seed (expected 32-byte Ed25519 or 49-byte v2 hybrid seed)")]
+    InvalidPrivateSeed,
+    #[error("invalid signature (expected 64-byte Ed25519 or 3406-byte v2 hybrid signature)")]
     InvalidSignature,
     #[error("user_id or node_id is empty")]
     EmptyIdentity,
@@ -48,10 +76,315 @@ pub enum CryptoError {
     InvalidRelaySignature,
 }
 
-/// Derives a deterministic `user_id` string (`sc_u_<hex16>`) from a 32-byte Ed25519 user public key.
+/// Protocol signing key supporting both legacy v1 Ed25519 (32-byte seed) and
+/// v2 Hybrid ECDSA P-384 + ML-DSA-65 (49-byte tagged master seed).
+#[derive(Clone)]
+pub enum IdentitySigningKey {
+    Ed25519(SigningKey),
+    HybridP384MlDsa65 {
+        seed: Zeroizing<[u8; V2_SEED_LEN]>,
+        p384: p384::ecdsa::SigningKey,
+        mldsa65: Box<ml_dsa::SigningKey<MlDsa65>>,
+    },
+}
+
+impl std::fmt::Debug for IdentitySigningKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ed25519(_) => f.debug_tuple("IdentitySigningKey::Ed25519").field(&"<redacted>").finish(),
+            Self::HybridP384MlDsa65 { .. } => f
+                .debug_tuple("IdentitySigningKey::HybridP384MlDsa65")
+                .field(&"<redacted>")
+                .finish(),
+        }
+    }
+}
+
+impl IdentitySigningKey {
+    /// Generates a fresh v2 hybrid P-384 + ML-DSA-65 signing key.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn generate() -> Self {
+        let mut master_seed = Zeroizing::new([0u8; V2_MASTER_SEED_LEN]);
+        rand::rngs::OsRng.fill_bytes(&mut *master_seed);
+        Self::from_v2_master_seed(&master_seed)
+    }
+
+    /// Generates a legacy v1 Ed25519 signing key.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn generate_ed25519() -> Self {
+        Self::Ed25519(SigningKey::generate(&mut rand::rngs::OsRng))
+    }
+
+    pub fn from_ed25519(sk: SigningKey) -> Self {
+        Self::Ed25519(sk)
+    }
+
+    pub fn from_ed25519_seed(seed: &[u8; 32]) -> Self {
+        Self::Ed25519(SigningKey::from_bytes(seed))
+    }
+
+    /// Deterministically expands a 48-byte master seed into P-384 + ML-DSA-65 keys
+    /// using the exact same domain separation as Go `pkg/auth`.
+    pub fn from_v2_master_seed(master_seed: &[u8; V2_MASTER_SEED_LEN]) -> Self {
+        let mut seed_tagged = Zeroizing::new([0u8; V2_SEED_LEN]);
+        seed_tagged[0] = ALG_HYBRID_P384_MLDSA65;
+        seed_tagged[1..].copy_from_slice(master_seed);
+
+        let mut p384_key = None;
+        for ctr in 0u32.. {
+            let mut h = Sha512::new();
+            h.update(b"sshcast-hybrid-p384-sk-v2\x00");
+            h.update(master_seed);
+            h.update(ctr.to_be_bytes());
+            let digest: Zeroizing<[u8; 64]> = Zeroizing::new(h.finalize().into());
+            if let Ok(sk) = p384::ecdsa::SigningKey::from_slice(&digest[..48]) {
+                p384_key = Some(sk);
+                break;
+            }
+        }
+        let p384 = p384_key.expect("P-384 rejection loop always succeeds");
+
+        let mut h_ml = Sha512::new();
+        h_ml.update(b"sshcast-hybrid-mldsa65-sk-v2\x00");
+        h_ml.update(master_seed);
+        let digest_ml: Zeroizing<[u8; 64]> = Zeroizing::new(h_ml.finalize().into());
+        let mut ml_seed = ml_dsa::Seed::default();
+        ml_seed.copy_from_slice(&digest_ml[..32]);
+        let mldsa65 = Box::new(ml_dsa::SigningKey::<MlDsa65>::from_seed(&ml_seed));
+        ml_seed.as_mut_slice().zeroize();
+
+        Self::HybridP384MlDsa65 {
+            seed: seed_tagged,
+            p384,
+            mldsa65,
+        }
+    }
+
+    /// Parses either a 32-byte v1 Ed25519 seed or a 49-byte v2 `[0x02 || master_seed48]`.
+    pub fn from_seed_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
+        if bytes.len() == 32 {
+            let mut arr = Zeroizing::new([0u8; 32]);
+            arr.copy_from_slice(bytes);
+            return Ok(Self::Ed25519(SigningKey::from_bytes(&arr)));
+        }
+        if bytes.len() == V2_SEED_LEN && bytes[0] == ALG_HYBRID_P384_MLDSA65 {
+            let mut arr = Zeroizing::new([0u8; V2_MASTER_SEED_LEN]);
+            arr.copy_from_slice(&bytes[1..]);
+            return Ok(Self::from_v2_master_seed(&arr));
+        }
+        Err(CryptoError::InvalidPrivateSeed)
+    }
+
+    pub fn is_legacy_ed25519(&self) -> bool {
+        matches!(self, Self::Ed25519(_))
+    }
+
+    pub fn seed_bytes(&self) -> Zeroizing<Vec<u8>> {
+        match self {
+            Self::Ed25519(sk) => Zeroizing::new(sk.to_bytes().to_vec()),
+            Self::HybridP384MlDsa65 { seed, .. } => Zeroizing::new(seed.to_vec()),
+        }
+    }
+
+    pub fn public_key_bytes(&self) -> Vec<u8> {
+        match self {
+            Self::Ed25519(sk) => sk.verifying_key().to_bytes().to_vec(),
+            Self::HybridP384MlDsa65 { p384, mldsa65, .. } => {
+                let p384_point = p384.verifying_key().to_sec1_point(false);
+                let p384_bytes = p384_point.as_bytes();
+                let mldsa_vk: &ml_dsa::VerifyingKey<MlDsa65> = (**mldsa65).as_ref();
+                let mldsa_bytes = mldsa_vk.encode();
+                let mut out = Vec::with_capacity(V2_PUBKEY_LEN);
+                out.push(ALG_HYBRID_P384_MLDSA65);
+                out.extend_from_slice(p384_bytes);
+                out.extend_from_slice(mldsa_bytes.as_slice());
+                out
+            }
+        }
+    }
+
+    pub fn sign(&self, msg: &[u8]) -> Vec<u8> {
+        match self {
+            Self::Ed25519(sk) => Signer::sign(sk, msg).to_bytes().to_vec(),
+            Self::HybridP384MlDsa65 { p384, mldsa65, .. } => {
+                use p384::ecdsa::signature::Signer as _;
+                let p384_sig: p384::ecdsa::Signature = p384.sign(msg);
+                let p384_rs = p384_sig.to_bytes();
+                let mldsa_sig = mldsa65
+                    .expanded_key()
+                    .sign_deterministic(msg, &[])
+                    .expect("empty ML-DSA context cannot fail");
+                let mldsa_enc = mldsa_sig.encode();
+
+                let mut out = Vec::with_capacity(V2_SIG_LEN);
+                out.push(ALG_HYBRID_P384_MLDSA65);
+                out.extend_from_slice(p384_rs.as_slice());
+                out.extend_from_slice(mldsa_enc.as_slice());
+                out
+            }
+        }
+    }
+}
+
+/// Returns `true` iff `pk` is a 32-byte legacy Ed25519 public key.
+pub fn is_legacy_ed25519_pubkey(pk: &[u8]) -> bool {
+    pk.len() == 32
+}
+
+/// Validates that `pk` is either a valid 32-byte Ed25519 key or a valid 2050-byte v2 hybrid key.
+pub fn validate_public_key_bytes(pk: &[u8]) -> Result<(), CryptoError> {
+    if pk.len() == 32 {
+        let arr: [u8; 32] = pk.try_into().map_err(|_| CryptoError::InvalidPublicKey)?;
+        VerifyingKey::from_bytes(&arr).map_err(|_| CryptoError::InvalidPublicKey)?;
+        return Ok(());
+    }
+    if pk.len() == V2_PUBKEY_LEN && pk[0] == ALG_HYBRID_P384_MLDSA65 {
+        let p384_slice = &pk[1..1 + V2_P384_PUBKEY_LEN];
+        if p384_slice[0] != 0x04 {
+            return Err(CryptoError::InvalidPublicKey);
+        }
+        p384::ecdsa::VerifyingKey::from_sec1_bytes(p384_slice)
+            .map_err(|_| CryptoError::InvalidPublicKey)?;
+        let ml_enc = EncodedVerifyingKey::<MlDsa65>::try_from(&pk[1 + V2_P384_PUBKEY_LEN..])
+            .map_err(|_| CryptoError::InvalidPublicKey)?;
+        let _ = ml_dsa::VerifyingKey::<MlDsa65>::decode(&ml_enc);
+        return Ok(());
+    }
+    Err(CryptoError::InvalidPublicKey)
+}
+
+/// Verifies `sig` over `msg` against `pk` (supports both v1 Ed25519 and v2 P-384 + ML-DSA-65).
+pub fn verify_signature_bytes(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), CryptoError> {
+    verify_signature_bytes_with_err(pk, msg, sig, CryptoError::InvalidSignature)
+}
+
+fn verify_signature_bytes_with_err(
+    pk: &[u8],
+    msg: &[u8],
+    sig: &[u8],
+    mismatch_err: CryptoError,
+) -> Result<(), CryptoError> {
+    if pk.len() == 32 {
+        let arr: [u8; 32] = pk.try_into().map_err(|_| CryptoError::InvalidPublicKey)?;
+        let vk = VerifyingKey::from_bytes(&arr).map_err(|_| CryptoError::InvalidPublicKey)?;
+        let ed_sig = Signature::from_slice(sig).map_err(|_| CryptoError::InvalidSignature)?;
+        return vk.verify(msg, &ed_sig).map_err(|_| mismatch_err);
+    }
+    if pk.len() == V2_PUBKEY_LEN && pk[0] == ALG_HYBRID_P384_MLDSA65 {
+        let p384_slice = &pk[1..1 + V2_P384_PUBKEY_LEN];
+        if p384_slice[0] != 0x04 {
+            return Err(CryptoError::InvalidPublicKey);
+        }
+        let p384_vk = p384::ecdsa::VerifyingKey::from_sec1_bytes(p384_slice)
+            .map_err(|_| CryptoError::InvalidPublicKey)?;
+        let ml_enc = EncodedVerifyingKey::<MlDsa65>::try_from(&pk[1 + V2_P384_PUBKEY_LEN..])
+            .map_err(|_| CryptoError::InvalidPublicKey)?;
+        let ml_vk = ml_dsa::VerifyingKey::<MlDsa65>::decode(&ml_enc);
+
+        if sig.len() != V2_SIG_LEN || sig[0] != ALG_HYBRID_P384_MLDSA65 {
+            return Err(CryptoError::InvalidSignature);
+        }
+        let p384_sig = p384::ecdsa::Signature::from_slice(&sig[1..1 + V2_P384_SIG_LEN])
+            .map_err(|_| CryptoError::InvalidSignature)?;
+        let ml_sig = ml_dsa::Signature::<MlDsa65>::try_from(&sig[1 + V2_P384_SIG_LEN..])
+            .map_err(|_| CryptoError::InvalidSignature)?;
+
+        use p384::ecdsa::signature::Verifier as _;
+        if p384_vk.verify(msg, &p384_sig).is_err() {
+            return Err(mismatch_err);
+        }
+        if !ml_vk.verify_with_context(msg, &[], &ml_sig) {
+            return Err(mismatch_err);
+        }
+        return Ok(());
+    }
+    Err(CryptoError::InvalidPublicKey)
+}
+
+/// Formats a user public key as `sc_pub_<hex>` (v1) or `sc_pub2_<b64url>` (v2).
+pub fn format_user_pubkey_token(pk: &[u8]) -> Result<String, CryptoError> {
+    validate_public_key_bytes(pk)?;
+    if is_legacy_ed25519_pubkey(pk) {
+        Ok(format!("{USER_PUBKEY_PREFIX_V1}{}", hex::encode(pk)))
+    } else {
+        Ok(format!("{USER_PUBKEY_PREFIX_V2}{}", URL_SAFE_NO_PAD.encode(pk)))
+    }
+}
+
+/// Formats an operator public key as `sc_op_pub_<hex>` (v1) or `sc_op_pub2_<b64url>` (v2).
+pub fn format_operator_pubkey_token(pk: &[u8]) -> Result<String, CryptoError> {
+    validate_public_key_bytes(pk)?;
+    if is_legacy_ed25519_pubkey(pk) {
+        Ok(format!("{OPERATOR_PUBKEY_PREFIX_V1}{}", hex::encode(pk)))
+    } else {
+        Ok(format!("{OPERATOR_PUBKEY_PREFIX_V2}{}", URL_SAFE_NO_PAD.encode(pk)))
+    }
+}
+
+/// Parses a `sc_pub_`, `sc_pub2_`, `sc_op_pub_`, `sc_op_pub2_`, or raw hex/base64 public key string.
+pub fn parse_pubkey_token(raw: &str) -> Result<Vec<u8>, CryptoError> {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix(USER_PUBKEY_PREFIX_V2)
+        .or_else(|| trimmed.strip_prefix(OPERATOR_PUBKEY_PREFIX_V2))
+    {
+        let decoded = URL_SAFE_NO_PAD
+            .decode(rest.trim().trim_end_matches('='))
+            .map_err(|_| CryptoError::InvalidPublicKey)?;
+        if is_legacy_ed25519_pubkey(&decoded) {
+            return Err(CryptoError::InvalidPublicKey);
+        }
+        validate_public_key_bytes(&decoded)?;
+        return Ok(decoded);
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix(USER_PUBKEY_PREFIX_V1)
+        .or_else(|| trimmed.strip_prefix(OPERATOR_PUBKEY_PREFIX_V1))
+    {
+        let rest = rest.trim();
+        if let Ok(b) = hex::decode(rest) {
+            if b.len() == 32 {
+                validate_public_key_bytes(&b)?;
+                return Ok(b);
+            }
+        }
+        for engine in [&URL_SAFE_NO_PAD, &URL_SAFE, &STANDARD_NO_PAD, &STANDARD] {
+            if let Ok(b) = engine.decode(rest) {
+                if b.len() == 32 {
+                    validate_public_key_bytes(&b)?;
+                    return Ok(b);
+                }
+            }
+        }
+        return Err(CryptoError::InvalidPublicKey);
+    }
+    if let Ok(b) = hex::decode(trimmed) {
+        if validate_public_key_bytes(&b).is_ok() {
+            return Ok(b);
+        }
+    }
+    for engine in [&URL_SAFE_NO_PAD, &URL_SAFE, &STANDARD_NO_PAD, &STANDARD] {
+        if let Ok(b) = engine.decode(trimmed) {
+            if validate_public_key_bytes(&b).is_ok() {
+                return Ok(b);
+            }
+        }
+    }
+    Err(CryptoError::InvalidPublicKey)
+}
+
+/// Derives a deterministic `user_id` string (`sc_u_<hex16>`).
+/// Legacy 32-byte Ed25519 keys keep raw prefix slicing (`pubkey[:16]`) for backwards parity;
+/// v2 keys hash `SHA-256("sshcast-user-id-v2\0" || pubkey)[:16]` so version/curve prefixes do not cost entropy.
 pub fn derive_user_id(user_pubkey: &[u8]) -> String {
-    let prefix_len = user_pubkey.len().min(16);
-    format!("sc_u_{}", hex::encode(&user_pubkey[..prefix_len]))
+    if user_pubkey.len() == 32 {
+        return format!("sc_u_{}", hex::encode(&user_pubkey[..16]));
+    }
+    let mut h = Sha256::new();
+    h.update(b"sshcast-user-id-v2\x00");
+    h.update(user_pubkey);
+    let digest = h.finalize();
+    format!("sc_u_{}", hex::encode(&digest[..16]))
 }
 
 fn append_u8(buf: &mut Vec<u8>, v: u8) {
@@ -75,10 +408,15 @@ fn append_str(buf: &mut Vec<u8>, s: &str) {
     append_bytes(buf, s.as_bytes());
 }
 
-/// Returns the deterministic canonical byte representation of a `UserCert` for Ed25519 operator signing.
+/// Returns the deterministic canonical byte representation of a `UserCert`.
 pub fn canonical_user_cert_bytes(c: &UserCert) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(192);
-    buf.extend_from_slice(DOMAIN_USER_CERT);
+    let domain = if is_legacy_ed25519_pubkey(&c.operator_pubkey) {
+        DOMAIN_USER_CERT
+    } else {
+        DOMAIN_USER_CERT_V2
+    };
+    let mut buf = Vec::with_capacity(256 + c.user_pubkey.len() + c.operator_pubkey.len());
+    buf.extend_from_slice(domain);
     append_str(&mut buf, &c.user_id);
     append_bytes(&mut buf, &c.user_pubkey);
     append_bytes(&mut buf, &c.operator_pubkey);
@@ -87,37 +425,24 @@ pub fn canonical_user_cert_bytes(c: &UserCert) -> Vec<u8> {
     buf
 }
 
-/// Signs `cert` in-place using the swarm operator's Ed25519 `SigningKey`.
-pub fn sign_user_cert(cert: &mut UserCert, operator_signing_key: &SigningKey) {
-    let op_pk = operator_signing_key.verifying_key().to_bytes();
-    cert.operator_pubkey = op_pk.to_vec();
+/// Signs `cert` in-place using the swarm operator's `IdentitySigningKey`.
+pub fn sign_user_cert(cert: &mut UserCert, operator_signing_key: &IdentitySigningKey) {
+    cert.operator_pubkey = operator_signing_key.public_key_bytes();
     if cert.user_id.is_empty() && !cert.user_pubkey.is_empty() {
         cert.user_id = derive_user_id(&cert.user_pubkey);
     }
     let msg = canonical_user_cert_bytes(cert);
-    let sig = operator_signing_key.sign(&msg);
-    cert.operator_signature = sig.to_bytes().to_vec();
+    cert.operator_signature = operator_signing_key.sign(&msg);
 }
 
-/// Verifies a `UserCert`'s structure, optional expected `user_pubkey`, expiration, and operator Ed25519 signature.
+/// Verifies a `UserCert`'s structure, optional expected `user_pubkey`, expiration, and operator signature.
 pub fn verify_user_cert(
     cert: &UserCert,
     expected_user_pubkey: &[u8],
     now_unix_sec: u64,
 ) -> Result<(), CryptoError> {
-    let _user_vk_bytes: [u8; 32] = cert
-        .user_pubkey
-        .as_slice()
-        .try_into()
-        .map_err(|_| CryptoError::InvalidPublicKey)?;
-    let op_vk_bytes: [u8; 32] = cert
-        .operator_pubkey
-        .as_slice()
-        .try_into()
-        .map_err(|_| CryptoError::InvalidPublicKey)?;
-    let op_vk = VerifyingKey::from_bytes(&op_vk_bytes).map_err(|_| CryptoError::InvalidPublicKey)?;
-    let sig = Signature::from_slice(&cert.operator_signature)
-        .map_err(|_| CryptoError::InvalidSignature)?;
+    validate_public_key_bytes(&cert.user_pubkey)?;
+    validate_public_key_bytes(&cert.operator_pubkey)?;
 
     if cert.user_id.is_empty() {
         return Err(CryptoError::EmptyIdentity);
@@ -130,15 +455,23 @@ pub fn verify_user_cert(
     }
 
     let msg = canonical_user_cert_bytes(cert);
-    op_vk
-        .verify(&msg, &sig)
-        .map_err(|_| CryptoError::InvalidUserCertSignature)
+    verify_signature_bytes_with_err(
+        &cert.operator_pubkey,
+        &msg,
+        &cert.operator_signature,
+        CryptoError::InvalidUserCertSignature,
+    )
 }
 
-/// Returns the deterministic canonical byte representation of a `NodeGrant` for Ed25519 signing.
+/// Returns the deterministic canonical byte representation of a `NodeGrant`.
 pub fn canonical_node_grant_bytes(g: &NodeGrant) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(256);
-    buf.extend_from_slice(DOMAIN_NODE_GRANT);
+    let domain = if is_legacy_ed25519_pubkey(&g.user_pubkey) {
+        DOMAIN_NODE_GRANT
+    } else {
+        DOMAIN_NODE_GRANT_V2
+    };
+    let mut buf = Vec::with_capacity(256 + g.user_pubkey.len() + g.node_pubkey.len());
+    buf.extend_from_slice(domain);
     append_str(&mut buf, &g.user_id);
     append_bytes(&mut buf, &g.user_pubkey);
     append_str(&mut buf, &g.node_id);
@@ -149,10 +482,20 @@ pub fn canonical_node_grant_bytes(g: &NodeGrant) -> Vec<u8> {
     buf
 }
 
-/// Returns the deterministic canonical byte representation of a `NodeAuth` for Ed25519 signing.
+/// Returns the deterministic canonical byte representation of a `NodeAuth`.
 pub fn canonical_node_auth_bytes(a: &NodeAuth) -> Vec<u8> {
+    let node_pk = a
+        .grant
+        .as_ref()
+        .map(|g| g.node_pubkey.as_slice())
+        .unwrap_or(&[]);
+    let domain = if is_legacy_ed25519_pubkey(node_pk) {
+        DOMAIN_NODE_AUTH
+    } else {
+        DOMAIN_NODE_AUTH_V2
+    };
     let mut buf = Vec::with_capacity(160);
-    buf.extend_from_slice(DOMAIN_NODE_AUTH);
+    buf.extend_from_slice(domain);
     let grant_sig = a
         .grant
         .as_ref()
@@ -164,10 +507,20 @@ pub fn canonical_node_auth_bytes(a: &NodeAuth) -> Vec<u8> {
     buf
 }
 
-/// Returns the deterministic canonical byte representation of a `SignRequest` for end-to-end relay signing.
+/// Returns the deterministic canonical byte representation of a `SignRequest`.
 pub fn canonical_sign_request_bytes(r: &SignRequest) -> Vec<u8> {
+    let relay_pk = r
+        .relay_grant
+        .as_ref()
+        .map(|g| g.node_pubkey.as_slice())
+        .unwrap_or(&[]);
+    let domain = if is_legacy_ed25519_pubkey(relay_pk) {
+        DOMAIN_SIGN_REQUEST
+    } else {
+        DOMAIN_SIGN_REQUEST_V2
+    };
     let mut buf = Vec::with_capacity(512);
-    buf.extend_from_slice(DOMAIN_SIGN_REQUEST);
+    buf.extend_from_slice(domain);
     append_str(&mut buf, &r.request_id);
     append_u64(&mut buf, r.timestamp_unix_ms);
     append_bytes(&mut buf, &r.key_blob);
@@ -220,34 +573,21 @@ pub fn canonical_sign_request_bytes(r: &SignRequest) -> Vec<u8> {
     buf
 }
 
-/// Signs `grant` in-place using the user's root Ed25519 `SigningKey`.
-pub fn sign_node_grant(grant: &mut NodeGrant, user_signing_key: &SigningKey) {
-    let pubkey_bytes = user_signing_key.verifying_key().to_bytes();
-    grant.user_pubkey = pubkey_bytes.to_vec();
+/// Signs `grant` in-place using the user's root `IdentitySigningKey`.
+pub fn sign_node_grant(grant: &mut NodeGrant, user_signing_key: &IdentitySigningKey) {
+    let pubkey_bytes = user_signing_key.public_key_bytes();
+    grant.user_pubkey = pubkey_bytes.clone();
     if grant.user_id.is_empty() {
         grant.user_id = derive_user_id(&pubkey_bytes);
     }
     let msg = canonical_node_grant_bytes(grant);
-    let sig = user_signing_key.sign(&msg);
-    grant.user_signature = sig.to_bytes().to_vec();
+    grant.user_signature = user_signing_key.sign(&msg);
 }
 
-/// Verifies a `NodeGrant`'s structure, expiration, and user Ed25519 signature.
+/// Verifies a `NodeGrant`'s structure, expiration, and user signature (plus embedded `UserCert` if present).
 pub fn verify_node_grant(grant: &NodeGrant, now_unix_sec: u64) -> Result<(), CryptoError> {
-    let user_vk_bytes: [u8; 32] = grant
-        .user_pubkey
-        .as_slice()
-        .try_into()
-        .map_err(|_| CryptoError::InvalidPublicKey)?;
-    let _node_vk_bytes: [u8; 32] = grant
-        .node_pubkey
-        .as_slice()
-        .try_into()
-        .map_err(|_| CryptoError::InvalidPublicKey)?;
-    let user_vk =
-        VerifyingKey::from_bytes(&user_vk_bytes).map_err(|_| CryptoError::InvalidPublicKey)?;
-    let sig = Signature::from_slice(&grant.user_signature)
-        .map_err(|_| CryptoError::InvalidSignature)?;
+    validate_public_key_bytes(&grant.user_pubkey)?;
+    validate_public_key_bytes(&grant.node_pubkey)?;
 
     if grant.user_id.is_empty() || grant.node_id.is_empty() {
         return Err(CryptoError::EmptyIdentity);
@@ -260,30 +600,35 @@ pub fn verify_node_grant(grant: &NodeGrant, now_unix_sec: u64) -> Result<(), Cry
     }
 
     let msg = canonical_node_grant_bytes(grant);
-    user_vk
-        .verify(&msg, &sig)
-        .map_err(|_| CryptoError::InvalidGrantSignature)?;
+    verify_signature_bytes_with_err(
+        &grant.user_pubkey,
+        &msg,
+        &grant.user_signature,
+        CryptoError::InvalidGrantSignature,
+    )?;
     if let Some(cert) = &grant.user_cert {
         verify_user_cert(cert, &grant.user_pubkey, now_unix_sec)?;
     }
     Ok(())
 }
 
-/// Signs a `NodeAuth` in-place using the node's Ed25519 `SigningKey`.
-pub fn sign_node_auth(auth: &mut NodeAuth, node_signing_key: &SigningKey) -> Result<(), CryptoError> {
+/// Signs a `NodeAuth` in-place using the node's `IdentitySigningKey`.
+pub fn sign_node_auth(
+    auth: &mut NodeAuth,
+    node_signing_key: &IdentitySigningKey,
+) -> Result<(), CryptoError> {
     if auth.grant.is_none() {
         return Err(CryptoError::MissingGrant);
     }
     let msg = canonical_node_auth_bytes(auth);
-    let sig = node_signing_key.sign(&msg);
-    auth.node_signature = sig.to_bytes().to_vec();
+    auth.node_signature = node_signing_key.sign(&msg);
     Ok(())
 }
 
 /// Creates and signs a fresh `NodeAuth` token with an explicit nonce.
 pub fn create_node_auth_with_nonce(
     grant: NodeGrant,
-    node_signing_key: &SigningKey,
+    node_signing_key: &IdentitySigningKey,
     timestamp_unix_ms: u64,
     nonce: Vec<u8>,
 ) -> Result<NodeAuth, CryptoError> {
@@ -301,7 +646,7 @@ pub fn create_node_auth_with_nonce(
 #[cfg(not(target_arch = "wasm32"))]
 pub fn create_node_auth(
     grant: NodeGrant,
-    node_signing_key: &SigningKey,
+    node_signing_key: &IdentitySigningKey,
     timestamp_unix_ms: u64,
 ) -> Result<NodeAuth, CryptoError> {
     let mut nonce = vec![0u8; 16];
@@ -328,15 +673,7 @@ pub fn verify_node_auth(
         }
     }
 
-    let node_vk_bytes: [u8; 32] = grant
-        .node_pubkey
-        .as_slice()
-        .try_into()
-        .map_err(|_| CryptoError::InvalidPublicKey)?;
-    let node_vk =
-        VerifyingKey::from_bytes(&node_vk_bytes).map_err(|_| CryptoError::InvalidPublicKey)?;
-    let sig = Signature::from_slice(&auth.node_signature)
-        .map_err(|_| CryptoError::InvalidSignature)?;
+    validate_public_key_bytes(&grant.node_pubkey)?;
 
     if max_skew_ms > 0 && now_unix_ms > 0 && max_skew_ms != u64::MAX {
         let diff = now_unix_ms.abs_diff(auth.timestamp_unix_ms);
@@ -346,26 +683,28 @@ pub fn verify_node_auth(
     }
 
     let msg = canonical_node_auth_bytes(auth);
-    node_vk
-        .verify(&msg, &sig)
-        .map_err(|_| CryptoError::InvalidNodeAuthSignature)
+    verify_signature_bytes_with_err(
+        &grant.node_pubkey,
+        &msg,
+        &auth.node_signature,
+        CryptoError::InvalidNodeAuthSignature,
+    )
 }
 
-/// Signs a `SignRequest` in-place using the relay's Ed25519 `SigningKey`.
+/// Signs a `SignRequest` in-place using the relay's `IdentitySigningKey`.
 pub fn sign_sign_request(
     req: &mut SignRequest,
-    relay_signing_key: &SigningKey,
+    relay_signing_key: &IdentitySigningKey,
 ) -> Result<(), CryptoError> {
     if req.relay_grant.is_none() {
         return Err(CryptoError::MissingGrant);
     }
     let msg = canonical_sign_request_bytes(req);
-    let sig = relay_signing_key.sign(&msg);
-    req.relay_signature = sig.to_bytes().to_vec();
+    req.relay_signature = relay_signing_key.sign(&msg);
     Ok(())
 }
 
-/// Verifies a `SignRequest` end-to-end against its `relay_grant` and checks that `process_context.hostname` matches `relay_grant.node_id`.
+/// Verifies a `SignRequest` end-to-end against its `relay_grant` and checks `process_context.hostname == relay_grant.node_id`.
 pub fn verify_sign_request(req: &SignRequest, now_unix_sec: u64) -> Result<(), CryptoError> {
     let grant = req.relay_grant.as_ref().ok_or(CryptoError::MissingGrant)?;
     verify_node_grant(grant, now_unix_sec)?;
@@ -386,26 +725,31 @@ pub fn verify_sign_request(req: &SignRequest, now_unix_sec: u64) -> Result<(), C
         }
     }
 
-    let relay_vk_bytes: [u8; 32] = grant
-        .node_pubkey
-        .as_slice()
-        .try_into()
-        .map_err(|_| CryptoError::InvalidPublicKey)?;
-    let relay_vk =
-        VerifyingKey::from_bytes(&relay_vk_bytes).map_err(|_| CryptoError::InvalidPublicKey)?;
-    let sig = Signature::from_slice(&req.relay_signature)
-        .map_err(|_| CryptoError::InvalidSignature)?;
+    validate_public_key_bytes(&grant.node_pubkey)?;
 
     let msg = canonical_sign_request_bytes(req);
-    relay_vk
-        .verify(&msg, &sig)
-        .map_err(|_| CryptoError::InvalidRelaySignature)
+    verify_signature_bytes_with_err(
+        &grant.node_pubkey,
+        &msg,
+        &req.relay_signature,
+        CryptoError::InvalidRelaySignature,
+    )
 }
 
 /// Builds the canonical byte string signed by `ZellijTunnelFrame.sender_signature`.
 pub fn canonical_zellij_frame_bytes(frame: &ZellijTunnelFrame) -> Vec<u8> {
+    let node_pk = frame
+        .sender_grant
+        .as_ref()
+        .map(|g| g.node_pubkey.as_slice())
+        .unwrap_or(&[]);
+    let domain = if is_legacy_ed25519_pubkey(node_pk) {
+        DOMAIN_ZELLIJ_FRAME
+    } else {
+        DOMAIN_ZELLIJ_FRAME_V2
+    };
     let mut buf = Vec::with_capacity(256 + frame.payload.len());
-    buf.extend_from_slice(DOMAIN_ZELLIJ_FRAME);
+    buf.extend_from_slice(domain);
     if let Some(g) = &frame.sender_grant {
         append_bytes(&mut buf, &g.user_signature);
     } else {
@@ -419,17 +763,16 @@ pub fn canonical_zellij_frame_bytes(frame: &ZellijTunnelFrame) -> Vec<u8> {
     buf
 }
 
-/// Signs a `ZellijTunnelFrame` in-place using the sender node's Ed25519 `SigningKey`.
+/// Signs a `ZellijTunnelFrame` in-place using the sender node's `IdentitySigningKey`.
 pub fn sign_zellij_tunnel_frame(
     frame: &mut ZellijTunnelFrame,
-    node_signing_key: &SigningKey,
+    node_signing_key: &IdentitySigningKey,
 ) -> Result<(), CryptoError> {
     if frame.sender_grant.is_none() {
         return Err(CryptoError::MissingGrant);
     }
     let msg = canonical_zellij_frame_bytes(frame);
-    let sig = node_signing_key.sign(&msg);
-    frame.sender_signature = sig.to_bytes().to_vec();
+    frame.sender_signature = node_signing_key.sign(&msg);
     Ok(())
 }
 
@@ -467,18 +810,13 @@ pub fn verify_zellij_tunnel_frame(
         });
     }
 
-    let node_vk_bytes: [u8; 32] = grant
-        .node_pubkey
-        .as_slice()
-        .try_into()
-        .map_err(|_| CryptoError::InvalidPublicKey)?;
-    let node_vk =
-        VerifyingKey::from_bytes(&node_vk_bytes).map_err(|_| CryptoError::InvalidPublicKey)?;
-    let sig = Signature::from_slice(&frame.sender_signature)
-        .map_err(|_| CryptoError::InvalidSignature)?;
+    validate_public_key_bytes(&grant.node_pubkey)?;
 
     let msg = canonical_zellij_frame_bytes(frame);
-    node_vk
-        .verify(&msg, &sig)
-        .map_err(|_| CryptoError::InvalidRelaySignature)
+    verify_signature_bytes_with_err(
+        &grant.node_pubkey,
+        &msg,
+        &frame.sender_signature,
+        CryptoError::InvalidRelaySignature,
+    )
 }

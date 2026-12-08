@@ -2,13 +2,20 @@ package auth
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"strings"
 
 	sshcastv1 "stingr.net/go/sshcast-proto/gen/go/sshcast/v1"
@@ -16,10 +23,30 @@ import (
 )
 
 const (
+	AlgHybridP384MlDsa65 byte = 0x02
+	V2MasterSeedSize          = 48
+	V2SeedSize                = 1 + V2MasterSeedSize // 49
+	V2P384PubkeySize          = 97
+	V2MlDsa65PubkeySize       = 1952
+	V2PubkeySize              = 1 + V2P384PubkeySize + V2MlDsa65PubkeySize // 2050
+	V2P384SigSize             = 96
+	V2MlDsa65SigSize          = 3309
+	V2SigSize                 = 1 + V2P384SigSize + V2MlDsa65SigSize // 3406
+
+	UserPubKeyPrefixV1     = "sc_pub_"
+	UserPubKeyPrefixV2     = "sc_pub2_"
+	OperatorPubKeyPrefixV1 = "sc_op_pub_"
+	OperatorPubKeyPrefixV2 = "sc_op_pub2_"
+
 	DomainUserCert    = "sshcast-user-cert-v1\x00"
 	DomainNodeGrant   = "sshcast-node-grant-v1\x00"
 	DomainNodeAuth    = "sshcast-rpc-auth-v1\x00"
 	DomainSignRequest = "sshcast-sign-request-v1\x00"
+
+	DomainUserCertV2    = "sshcast-user-cert-v2\x00"
+	DomainNodeGrantV2   = "sshcast-node-grant-v2\x00"
+	DomainNodeAuthV2    = "sshcast-rpc-auth-v2\x00"
+	DomainSignRequestV2 = "sshcast-sign-request-v2\x00"
 
 	UserCertPrefix = "sc_cert_"
 
@@ -28,32 +55,350 @@ const (
 )
 
 var (
-	ErrNilGrant             = errors.New("node grant is nil")
-	ErrNilUserCert          = errors.New("user certificate is nil")
-	ErrNilAuth              = errors.New("node auth is nil")
-	ErrNilSignRequest       = errors.New("sign request is nil")
-	ErrInvalidKeyLength     = errors.New("invalid Ed25519 public key length (expected 32 bytes)")
-	ErrInvalidSigLength     = errors.New("invalid Ed25519 signature length (expected 64 bytes)")
-	ErrEmptyIdentity        = errors.New("user_id or node_id is empty")
-	ErrUnspecifiedRole      = errors.New("node role is unspecified")
-	ErrGrantExpired         = errors.New("node grant has expired")
-	ErrUserCertExpired      = errors.New("user certificate has expired")
-	ErrInvalidUserCertSig   = errors.New("invalid operator signature on user certificate")
+	ErrNilGrant               = errors.New("node grant is nil")
+	ErrNilUserCert            = errors.New("user certificate is nil")
+	ErrNilAuth                = errors.New("node auth is nil")
+	ErrNilSignRequest         = errors.New("sign request is nil")
+	ErrNilPrivateKey          = errors.New("private key is nil")
+	ErrInvalidKeyLength       = errors.New("invalid public key (expected 32-byte Ed25519 or 2050-byte v2 hybrid key)")
+	ErrInvalidSeedLength      = errors.New("invalid private key seed (expected 32-byte Ed25519 or 49-byte v2 hybrid seed)")
+	ErrInvalidSigLength       = errors.New("invalid signature (expected 64-byte Ed25519 or 3406-byte v2 hybrid signature)")
+	ErrEmptyIdentity          = errors.New("user_id or node_id is empty")
+	ErrUnspecifiedRole        = errors.New("node role is unspecified")
+	ErrGrantExpired           = errors.New("node grant has expired")
+	ErrUserCertExpired        = errors.New("user certificate has expired")
+	ErrInvalidUserCertSig     = errors.New("invalid operator signature on user certificate")
 	ErrUserCertPubkeyMismatch = errors.New("user certificate user_pubkey does not match node grant user_pubkey")
-	ErrInvalidGrantSig      = errors.New("invalid user signature on node grant")
-	ErrInvalidNodeAuthSig   = errors.New("invalid node signature on RPC auth")
-	ErrAuthTimestampSkew    = errors.New("RPC auth timestamp outside allowed clock skew window")
-	ErrRoleMismatch         = errors.New("node role does not match required role")
-	ErrHostnameMismatch     = errors.New("process_context.hostname does not match relay grant node_id")
-	ErrInvalidRelayGrantSig = errors.New("invalid relay signature on sign request")
+	ErrInvalidGrantSig        = errors.New("invalid user signature on node grant")
+	ErrInvalidNodeAuthSig     = errors.New("invalid node signature on RPC auth")
+	ErrAuthTimestampSkew      = errors.New("RPC auth timestamp outside allowed clock skew window")
+	ErrRoleMismatch           = errors.New("node role does not match required role")
+	ErrHostnameMismatch       = errors.New("process_context.hostname does not match relay grant node_id")
+	ErrInvalidRelayGrantSig   = errors.New("invalid relay signature on sign request")
+	ErrSigVerifyFailed        = errors.New("signature verification failed")
 )
 
-// DeriveUserID computes a deterministic user_id from a 32-byte Ed25519 user public key.
-func DeriveUserID(userPubkey []byte) string {
-	if len(userPubkey) < 16 {
-		return "sc_u_" + hex.EncodeToString(userPubkey)
+// PrivateKey holds either a legacy v1 Ed25519 signing key or a v2 Hybrid ECDSA P-384 + ML-DSA-65 key.
+type PrivateKey struct {
+	edPriv   ed25519.PrivateKey
+	seed49   []byte
+	p384Priv *ecdsa.PrivateKey
+	mldsaKey *mldsa.PrivateKey
+	pubBytes []byte
+}
+
+// GenerateHybridKey generates a fresh v2 Hybrid P-384 + ML-DSA-65 signing key.
+func GenerateHybridKey() (*PrivateKey, error) {
+	var masterSeed [V2MasterSeedSize]byte
+	if _, err := rand.Read(masterSeed[:]); err != nil {
+		return nil, fmt.Errorf("generate hybrid master seed: %w", err)
 	}
-	return "sc_u_" + hex.EncodeToString(userPubkey[:16])
+	return NewHybridPrivateKeyFromMasterSeed(masterSeed[:])
+}
+
+// GenerateEd25519Key generates a legacy v1 Ed25519 signing key.
+func GenerateEd25519Key() (*PrivateKey, error) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	return NewEd25519PrivateKey(priv)
+}
+
+// NewEd25519PrivateKey wraps a 64-byte ed25519.PrivateKey (or 32-byte seed).
+func NewEd25519PrivateKey(priv ed25519.PrivateKey) (*PrivateKey, error) {
+	if len(priv) == ed25519.SeedSize {
+		priv = ed25519.NewKeyFromSeed(priv)
+	}
+	if len(priv) != ed25519.PrivateKeySize {
+		return nil, ErrInvalidSeedLength
+	}
+	pub := make([]byte, ed25519.PublicKeySize)
+	copy(pub, priv.Public().(ed25519.PublicKey))
+	privCopy := make(ed25519.PrivateKey, len(priv))
+	copy(privCopy, priv)
+	return &PrivateKey{
+		edPriv:   privCopy,
+		pubBytes: pub,
+	}, nil
+}
+
+// NewHybridPrivateKeyFromMasterSeed deterministically expands a 48-byte master seed
+// into P-384 + ML-DSA-65 keys using the exact same domain separation as Rust sshcast-proto.
+func NewHybridPrivateKeyFromMasterSeed(masterSeed []byte) (*PrivateKey, error) {
+	if len(masterSeed) != V2MasterSeedSize {
+		return nil, ErrInvalidSeedLength
+	}
+	seed49 := make([]byte, V2SeedSize)
+	seed49[0] = AlgHybridP384MlDsa65
+	copy(seed49[1:], masterSeed)
+
+	var p384Key *ecdsa.PrivateKey
+	for ctr := uint32(0); ; ctr++ {
+		h := sha512.New()
+		h.Write([]byte("sshcast-hybrid-p384-sk-v2\x00"))
+		h.Write(masterSeed)
+		var ctrBuf [4]byte
+		binary.BigEndian.PutUint32(ctrBuf[:], ctr)
+		h.Write(ctrBuf[:])
+		digest := h.Sum(nil)
+		if sk, err := ecdsa.ParseRawPrivateKey(elliptic.P384(), digest[:48]); err == nil {
+			p384Key = sk
+			break
+		}
+	}
+
+	hMl := sha512.New()
+	hMl.Write([]byte("sshcast-hybrid-mldsa65-sk-v2\x00"))
+	hMl.Write(masterSeed)
+	digestMl := hMl.Sum(nil)
+	mldsaKey, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), digestMl[:32])
+	if err != nil {
+		return nil, fmt.Errorf("derive ML-DSA-65 key: %w", err)
+	}
+
+	p384PubBytes, err := p384Key.PublicKey.Bytes()
+	if err != nil {
+		return nil, fmt.Errorf("encode P-384 public key: %w", err)
+	}
+	if len(p384PubBytes) != V2P384PubkeySize {
+		return nil, fmt.Errorf("unexpected P-384 public key length: %d", len(p384PubBytes))
+	}
+	mldsaPubBytes := mldsaKey.PublicKey().Bytes()
+	if len(mldsaPubBytes) != V2MlDsa65PubkeySize {
+		return nil, fmt.Errorf("unexpected ML-DSA-65 public key length: %d", len(mldsaPubBytes))
+	}
+
+	pubBytes := make([]byte, V2PubkeySize)
+	pubBytes[0] = AlgHybridP384MlDsa65
+	copy(pubBytes[1:1+V2P384PubkeySize], p384PubBytes)
+	copy(pubBytes[1+V2P384PubkeySize:], mldsaPubBytes)
+
+	return &PrivateKey{
+		seed49:   seed49,
+		p384Priv: p384Key,
+		mldsaKey: mldsaKey,
+		pubBytes: pubBytes,
+	}, nil
+}
+
+// ParsePrivateKeySeed parses a 32-byte v1 Ed25519 seed, 64-byte Ed25519 private key,
+// or 49-byte v2 `[0x02 || masterSeed48]` into a PrivateKey.
+func ParsePrivateKeySeed(b []byte) (*PrivateKey, error) {
+	if len(b) == ed25519.SeedSize || len(b) == ed25519.PrivateKeySize {
+		return NewEd25519PrivateKey(b)
+	}
+	if len(b) == V2SeedSize && b[0] == AlgHybridP384MlDsa65 {
+		return NewHybridPrivateKeyFromMasterSeed(b[1:])
+	}
+	return nil, ErrInvalidSeedLength
+}
+
+// IsLegacyEd25519 reports whether this PrivateKey is a v1 Ed25519 key.
+func (k *PrivateKey) IsLegacyEd25519() bool {
+	return k != nil && len(k.edPriv) == ed25519.PrivateKeySize
+}
+
+// PublicKeyBytes returns a copy of the wire-format public key bytes (32B v1 or 2050B v2).
+func (k *PrivateKey) PublicKeyBytes() []byte {
+	if k == nil {
+		return nil
+	}
+	out := make([]byte, len(k.pubBytes))
+	copy(out, k.pubBytes)
+	return out
+}
+
+// SeedBytes returns a copy of the canonical private seed bytes (32B v1 or 49B v2).
+func (k *PrivateKey) SeedBytes() []byte {
+	if k == nil {
+		return nil
+	}
+	if k.IsLegacyEd25519() {
+		seed := make([]byte, ed25519.SeedSize)
+		copy(seed, k.edPriv.Seed())
+		return seed
+	}
+	seed := make([]byte, len(k.seed49))
+	copy(seed, k.seed49)
+	return seed
+}
+
+// SignMessage signs msg using v1 Ed25519 or v2 Hybrid P-384 + ML-DSA-65.
+func (k *PrivateKey) SignMessage(msg []byte) ([]byte, error) {
+	if k == nil {
+		return nil, ErrNilPrivateKey
+	}
+	if k.IsLegacyEd25519() {
+		return ed25519.Sign(k.edPriv, msg), nil
+	}
+	h := sha512.Sum384(msg)
+	r, s, err := ecdsa.Sign(rand.Reader, k.p384Priv, h[:])
+	if err != nil {
+		return nil, err
+	}
+	mlSig, err := k.mldsaKey.SignDeterministic(msg, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(mlSig) != V2MlDsa65SigSize {
+		return nil, fmt.Errorf("unexpected ML-DSA-65 signature size %d", len(mlSig))
+	}
+	out := make([]byte, V2SigSize)
+	out[0] = AlgHybridP384MlDsa65
+	r.FillBytes(out[1 : 1+48])
+	s.FillBytes(out[1+48 : 1+V2P384SigSize])
+	copy(out[1+V2P384SigSize:], mlSig)
+	return out, nil
+}
+
+// IsLegacyEd25519Pubkey reports whether pk is a 32-byte v1 Ed25519 public key.
+func IsLegacyEd25519Pubkey(pk []byte) bool {
+	return len(pk) == ed25519.PublicKeySize
+}
+
+// ParsePublicKeyBytes validates wire-format public key bytes (32B v1 or 2050B v2).
+func ParsePublicKeyBytes(pk []byte) error {
+	if len(pk) == ed25519.PublicKeySize {
+		return nil
+	}
+	if len(pk) == V2PubkeySize && pk[0] == AlgHybridP384MlDsa65 {
+		p384Slice := pk[1 : 1+V2P384PubkeySize]
+		if _, err := ecdsa.ParseUncompressedPublicKey(elliptic.P384(), p384Slice); err != nil {
+			return ErrInvalidKeyLength
+		}
+		if _, err := mldsa.NewPublicKey(mldsa.MLDSA65(), pk[1+V2P384PubkeySize:]); err != nil {
+			return ErrInvalidKeyLength
+		}
+		return nil
+	}
+	return ErrInvalidKeyLength
+}
+
+// VerifySignatureBytes verifies sig over msg against pk (32B v1 or 2050B v2).
+func VerifySignatureBytes(pk, msg, sig []byte) error {
+	return verifySignatureBytesWithErr(pk, msg, sig, ErrSigVerifyFailed)
+}
+
+func verifySignatureBytesWithErr(pk, msg, sig []byte, mismatchErr error) error {
+	if len(pk) == ed25519.PublicKeySize {
+		if len(sig) != ed25519.SignatureSize {
+			return ErrInvalidSigLength
+		}
+		if !ed25519.Verify(ed25519.PublicKey(pk), msg, sig) {
+			return mismatchErr
+		}
+		return nil
+	}
+	if len(pk) == V2PubkeySize && pk[0] == AlgHybridP384MlDsa65 {
+		p384Pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P384(), pk[1:1+V2P384PubkeySize])
+		if err != nil {
+			return ErrInvalidKeyLength
+		}
+		mldsaPub, err := mldsa.NewPublicKey(mldsa.MLDSA65(), pk[1+V2P384PubkeySize:])
+		if err != nil {
+			return ErrInvalidKeyLength
+		}
+		if len(sig) != V2SigSize || sig[0] != AlgHybridP384MlDsa65 {
+			return ErrInvalidSigLength
+		}
+		r := new(big.Int).SetBytes(sig[1 : 1+48])
+		s := new(big.Int).SetBytes(sig[1+48 : 1+V2P384SigSize])
+		if r.Sign() <= 0 || s.Sign() <= 0 {
+			return mismatchErr
+		}
+		h := sha512.Sum384(msg)
+		if !ecdsa.Verify(p384Pub, h[:], r, s) {
+			return mismatchErr
+		}
+		if err := mldsa.Verify(mldsaPub, msg, sig[1+V2P384SigSize:], nil); err != nil {
+			return mismatchErr
+		}
+		return nil
+	}
+	return ErrInvalidKeyLength
+}
+
+// FormatUserPubKeyToken formats a user public key as sc_pub_<hex> (v1) or sc_pub2_<b64url> (v2).
+func FormatUserPubKeyToken(pk []byte) (string, error) {
+	if err := ParsePublicKeyBytes(pk); err != nil {
+		return "", err
+	}
+	if IsLegacyEd25519Pubkey(pk) {
+		return UserPubKeyPrefixV1 + hex.EncodeToString(pk), nil
+	}
+	return UserPubKeyPrefixV2 + base64.RawURLEncoding.EncodeToString(pk), nil
+}
+
+// FormatOperatorPubKeyToken formats an operator public key as sc_op_pub_<hex> (v1) or sc_op_pub2_<b64url> (v2).
+func FormatOperatorPubKeyToken(pk []byte) (string, error) {
+	if err := ParsePublicKeyBytes(pk); err != nil {
+		return "", err
+	}
+	if IsLegacyEd25519Pubkey(pk) {
+		return OperatorPubKeyPrefixV1 + hex.EncodeToString(pk), nil
+	}
+	return OperatorPubKeyPrefixV2 + base64.RawURLEncoding.EncodeToString(pk), nil
+}
+
+// ParsePubKeyToken parses sc_pub_, sc_pub2_, sc_op_pub_, sc_op_pub2_, or unprefixed hex/base64 public keys.
+func ParsePubKeyToken(raw string) ([]byte, error) {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, UserPubKeyPrefixV2) || strings.HasPrefix(s, OperatorPubKeyPrefixV2) {
+		rest := strings.TrimPrefix(strings.TrimPrefix(s, OperatorPubKeyPrefixV2), UserPubKeyPrefixV2)
+		rest = strings.TrimRight(strings.TrimSpace(rest), "=")
+		b, err := base64.RawURLEncoding.DecodeString(rest)
+		if err != nil || IsLegacyEd25519Pubkey(b) {
+			return nil, fmt.Errorf("invalid v2 hybrid public key token: %q", raw)
+		}
+		if err := ParsePublicKeyBytes(b); err != nil {
+			return nil, fmt.Errorf("invalid v2 hybrid public key: %w", err)
+		}
+		return b, nil
+	}
+	if strings.HasPrefix(s, UserPubKeyPrefixV1) || strings.HasPrefix(s, OperatorPubKeyPrefixV1) {
+		rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(s, OperatorPubKeyPrefixV1), UserPubKeyPrefixV1))
+		if b, err := hex.DecodeString(rest); err == nil && len(b) == ed25519.PublicKeySize {
+			return b, nil
+		}
+		for _, enc := range []*base64.Encoding{
+			base64.RawURLEncoding,
+			base64.URLEncoding,
+			base64.RawStdEncoding,
+			base64.StdEncoding,
+		} {
+			if b, err := enc.DecodeString(rest); err == nil && len(b) == ed25519.PublicKeySize {
+				return b, nil
+			}
+		}
+		return nil, fmt.Errorf("invalid 32-byte Ed25519 public key encoding: %q", raw)
+	}
+	if b, err := hex.DecodeString(s); err == nil && ParsePublicKeyBytes(b) == nil {
+		return b, nil
+	}
+	for _, enc := range []*base64.Encoding{
+		base64.RawURLEncoding,
+		base64.URLEncoding,
+		base64.RawStdEncoding,
+		base64.StdEncoding,
+	} {
+		if b, err := enc.DecodeString(s); err == nil && ParsePublicKeyBytes(b) == nil {
+			return b, nil
+		}
+	}
+	return nil, fmt.Errorf("invalid public key encoding: %q", raw)
+}
+
+// DeriveUserID computes a deterministic user_id from a v1 Ed25519 or v2 Hybrid user public key.
+func DeriveUserID(userPubkey []byte) string {
+	if len(userPubkey) == ed25519.PublicKeySize {
+		return "sc_u_" + hex.EncodeToString(userPubkey[:16])
+	}
+	h := sha256.New()
+	h.Write([]byte("sshcast-user-id-v2\x00"))
+	h.Write(userPubkey)
+	sum := h.Sum(nil)
+	return "sc_u_" + hex.EncodeToString(sum[:16])
 }
 
 func appendU8(buf []byte, v uint8) []byte {
@@ -82,10 +427,14 @@ func appendString(buf []byte, s string) []byte {
 	return append(buf, s...)
 }
 
-// CanonicalUserCertBytes returns the deterministic byte representation of a UserCert for Ed25519 operator signing.
+// CanonicalUserCertBytes returns the deterministic byte representation of a UserCert.
 func CanonicalUserCertBytes(c *sshcastv1.UserCert) []byte {
-	buf := make([]byte, 0, 192)
-	buf = append(buf, DomainUserCert...)
+	domain := DomainUserCertV2
+	if IsLegacyEd25519Pubkey(c.GetOperatorPubkey()) {
+		domain = DomainUserCert
+	}
+	buf := make([]byte, 0, 256+len(c.GetUserPubkey())+len(c.GetOperatorPubkey()))
+	buf = append(buf, domain...)
 	buf = appendString(buf, c.GetUserId())
 	buf = appendBytes(buf, c.GetUserPubkey())
 	buf = appendBytes(buf, c.GetOperatorPubkey())
@@ -94,33 +443,40 @@ func CanonicalUserCertBytes(c *sshcastv1.UserCert) []byte {
 	return buf
 }
 
-// SignUserCert signs c in-place using operatorPrivkey (64-byte Ed25519 private key).
-func SignUserCert(c *sshcastv1.UserCert, operatorPrivkey ed25519.PrivateKey) error {
+// SignUserCert signs c in-place using operatorPrivkey (v1 Ed25519 or v2 Hybrid).
+func SignUserCert(c *sshcastv1.UserCert, operatorPrivkey *PrivateKey) error {
 	if c == nil {
 		return ErrNilUserCert
 	}
-	if len(c.GetUserPubkey()) != ed25519.PublicKeySize {
-		return ErrInvalidKeyLength
+	if operatorPrivkey == nil {
+		return ErrNilPrivateKey
 	}
-	c.OperatorPubkey = operatorPrivkey.Public().(ed25519.PublicKey)
+	if err := ParsePublicKeyBytes(c.GetUserPubkey()); err != nil {
+		return err
+	}
+	c.OperatorPubkey = operatorPrivkey.PublicKeyBytes()
 	if c.UserId == "" {
 		c.UserId = DeriveUserID(c.UserPubkey)
 	}
 	msg := CanonicalUserCertBytes(c)
-	c.OperatorSignature = ed25519.Sign(operatorPrivkey, msg)
+	sig, err := operatorPrivkey.SignMessage(msg)
+	if err != nil {
+		return err
+	}
+	c.OperatorSignature = sig
 	return nil
 }
 
-// VerifyUserCert verifies a UserCert's structure, optional expected userPubkey, expiration, and operator Ed25519 signature.
+// VerifyUserCert verifies a UserCert's structure, optional expected userPubkey, expiration, and operator signature.
 func VerifyUserCert(c *sshcastv1.UserCert, expectedUserPubkey []byte, nowUnixSec uint64) error {
 	if c == nil {
 		return ErrNilUserCert
 	}
-	if len(c.GetUserPubkey()) != ed25519.PublicKeySize || len(c.GetOperatorPubkey()) != ed25519.PublicKeySize {
-		return ErrInvalidKeyLength
+	if err := ParsePublicKeyBytes(c.GetUserPubkey()); err != nil {
+		return err
 	}
-	if len(c.GetOperatorSignature()) != ed25519.SignatureSize {
-		return ErrInvalidSigLength
+	if err := ParsePublicKeyBytes(c.GetOperatorPubkey()); err != nil {
+		return err
 	}
 	if c.GetUserId() == "" {
 		return ErrEmptyIdentity
@@ -132,10 +488,7 @@ func VerifyUserCert(c *sshcastv1.UserCert, expectedUserPubkey []byte, nowUnixSec
 		return ErrUserCertExpired
 	}
 	msg := CanonicalUserCertBytes(c)
-	if !ed25519.Verify(ed25519.PublicKey(c.GetOperatorPubkey()), msg, c.GetOperatorSignature()) {
-		return ErrInvalidUserCertSig
-	}
-	return nil
+	return verifySignatureBytesWithErr(c.GetOperatorPubkey(), msg, c.GetOperatorSignature(), ErrInvalidUserCertSig)
 }
 
 // EncodeUserCertToken encodes a signed UserCert into a compact sc_cert_<base64url> token string.
@@ -174,10 +527,14 @@ func DecodeUserCertToken(token string) (*sshcastv1.UserCert, error) {
 	return cert, nil
 }
 
-// CanonicalNodeGrantBytes returns the deterministic byte representation of a NodeGrant for Ed25519 signing.
+// CanonicalNodeGrantBytes returns the deterministic byte representation of a NodeGrant.
 func CanonicalNodeGrantBytes(g *sshcastv1.NodeGrant) []byte {
-	buf := make([]byte, 0, 256)
-	buf = append(buf, DomainNodeGrant...)
+	domain := DomainNodeGrantV2
+	if IsLegacyEd25519Pubkey(g.GetUserPubkey()) {
+		domain = DomainNodeGrant
+	}
+	buf := make([]byte, 0, 256+len(g.GetUserPubkey())+len(g.GetNodePubkey()))
+	buf = append(buf, domain...)
 	buf = appendString(buf, g.GetUserId())
 	buf = appendBytes(buf, g.GetUserPubkey())
 	buf = appendString(buf, g.GetNodeId())
@@ -188,10 +545,14 @@ func CanonicalNodeGrantBytes(g *sshcastv1.NodeGrant) []byte {
 	return buf
 }
 
-// CanonicalNodeAuthBytes returns the deterministic byte representation of a NodeAuth for Ed25519 signing.
+// CanonicalNodeAuthBytes returns the deterministic byte representation of a NodeAuth.
 func CanonicalNodeAuthBytes(a *sshcastv1.NodeAuth) []byte {
+	domain := DomainNodeAuthV2
+	if a.GetGrant() != nil && IsLegacyEd25519Pubkey(a.GetGrant().GetNodePubkey()) {
+		domain = DomainNodeAuth
+	}
 	buf := make([]byte, 0, 160)
-	buf = append(buf, DomainNodeAuth...)
+	buf = append(buf, domain...)
 	var grantSig []byte
 	if a.GetGrant() != nil {
 		grantSig = a.GetGrant().GetUserSignature()
@@ -202,10 +563,14 @@ func CanonicalNodeAuthBytes(a *sshcastv1.NodeAuth) []byte {
 	return buf
 }
 
-// CanonicalSignRequestBytes returns the deterministic byte representation of a SignRequest for end-to-end relay signing.
+// CanonicalSignRequestBytes returns the deterministic byte representation of a SignRequest.
 func CanonicalSignRequestBytes(r *sshcastv1.SignRequest) []byte {
+	domain := DomainSignRequestV2
+	if r.GetRelayGrant() != nil && IsLegacyEd25519Pubkey(r.GetRelayGrant().GetNodePubkey()) {
+		domain = DomainSignRequest
+	}
 	buf := make([]byte, 0, 512)
-	buf = append(buf, DomainSignRequest...)
+	buf = append(buf, domain...)
 	buf = appendString(buf, r.GetRequestId())
 	buf = appendU64(buf, r.GetTimestampUnixMs())
 	buf = appendBytes(buf, r.GetKeyBlob())
@@ -246,30 +611,37 @@ func CanonicalSignRequestBytes(r *sshcastv1.SignRequest) []byte {
 	return buf
 }
 
-// SignNodeGrant signs g in-place using userPrivkey (64-byte Ed25519 private key).
-func SignNodeGrant(g *sshcastv1.NodeGrant, userPrivkey ed25519.PrivateKey) error {
+// SignNodeGrant signs g in-place using userPrivkey (v1 Ed25519 or v2 Hybrid).
+func SignNodeGrant(g *sshcastv1.NodeGrant, userPrivkey *PrivateKey) error {
 	if g == nil {
 		return ErrNilGrant
 	}
-	g.UserPubkey = userPrivkey.Public().(ed25519.PublicKey)
+	if userPrivkey == nil {
+		return ErrNilPrivateKey
+	}
+	g.UserPubkey = userPrivkey.PublicKeyBytes()
 	if g.UserId == "" {
 		g.UserId = DeriveUserID(g.UserPubkey)
 	}
 	msg := CanonicalNodeGrantBytes(g)
-	g.UserSignature = ed25519.Sign(userPrivkey, msg)
+	sig, err := userPrivkey.SignMessage(msg)
+	if err != nil {
+		return err
+	}
+	g.UserSignature = sig
 	return nil
 }
 
-// VerifyNodeGrant verifies a NodeGrant's structure, expiration, and user Ed25519 signature.
+// VerifyNodeGrant verifies a NodeGrant's structure, expiration, and user signature.
 func VerifyNodeGrant(g *sshcastv1.NodeGrant, nowUnixSec uint64) error {
 	if g == nil {
 		return ErrNilGrant
 	}
-	if len(g.GetUserPubkey()) != ed25519.PublicKeySize || len(g.GetNodePubkey()) != ed25519.PublicKeySize {
-		return ErrInvalidKeyLength
+	if err := ParsePublicKeyBytes(g.GetUserPubkey()); err != nil {
+		return err
 	}
-	if len(g.GetUserSignature()) != ed25519.SignatureSize {
-		return ErrInvalidSigLength
+	if err := ParsePublicKeyBytes(g.GetNodePubkey()); err != nil {
+		return err
 	}
 	if g.GetUserId() == "" || g.GetNodeId() == "" {
 		return ErrEmptyIdentity
@@ -281,8 +653,8 @@ func VerifyNodeGrant(g *sshcastv1.NodeGrant, nowUnixSec uint64) error {
 		return ErrGrantExpired
 	}
 	msg := CanonicalNodeGrantBytes(g)
-	if !ed25519.Verify(ed25519.PublicKey(g.GetUserPubkey()), msg, g.GetUserSignature()) {
-		return ErrInvalidGrantSig
+	if err := verifySignatureBytesWithErr(g.GetUserPubkey(), msg, g.GetUserSignature(), ErrInvalidGrantSig); err != nil {
+		return err
 	}
 	if g.GetUserCert() != nil {
 		if err := VerifyUserCert(g.GetUserCert(), g.GetUserPubkey(), nowUnixSec); err != nil {
@@ -292,13 +664,20 @@ func VerifyNodeGrant(g *sshcastv1.NodeGrant, nowUnixSec uint64) error {
 	return nil
 }
 
-// SignNodeAuth signs a NodeAuth in-place using nodePrivkey.
-func SignNodeAuth(a *sshcastv1.NodeAuth, nodePrivkey ed25519.PrivateKey) error {
+// SignNodeAuth signs a NodeAuth in-place using nodePrivkey (v1 Ed25519 or v2 Hybrid).
+func SignNodeAuth(a *sshcastv1.NodeAuth, nodePrivkey *PrivateKey) error {
 	if a == nil || a.Grant == nil {
 		return ErrNilAuth
 	}
+	if nodePrivkey == nil {
+		return ErrNilPrivateKey
+	}
 	msg := CanonicalNodeAuthBytes(a)
-	a.NodeSignature = ed25519.Sign(nodePrivkey, msg)
+	sig, err := nodePrivkey.SignMessage(msg)
+	if err != nil {
+		return err
+	}
+	a.NodeSignature = sig
 	return nil
 }
 
@@ -313,8 +692,8 @@ func VerifyNodeAuth(a *sshcastv1.NodeAuth, expectedRole sshcastv1.NodeRole, nowU
 	if expectedRole != sshcastv1.NodeRole_NODE_ROLE_UNSPECIFIED && a.GetGrant().GetRole() != expectedRole {
 		return fmt.Errorf("%w: got %v, want %v", ErrRoleMismatch, a.GetGrant().GetRole(), expectedRole)
 	}
-	if len(a.GetNodeSignature()) != ed25519.SignatureSize {
-		return ErrInvalidSigLength
+	if err := ParsePublicKeyBytes(a.GetGrant().GetNodePubkey()); err != nil {
+		return err
 	}
 	if maxSkewMs > 0 && nowUnixMs > 0 {
 		var diff uint64
@@ -328,24 +707,28 @@ func VerifyNodeAuth(a *sshcastv1.NodeAuth, expectedRole sshcastv1.NodeRole, nowU
 		}
 	}
 	msg := CanonicalNodeAuthBytes(a)
-	if !ed25519.Verify(ed25519.PublicKey(a.GetGrant().GetNodePubkey()), msg, a.GetNodeSignature()) {
-		return ErrInvalidNodeAuthSig
-	}
-	return nil
+	return verifySignatureBytesWithErr(a.GetGrant().GetNodePubkey(), msg, a.GetNodeSignature(), ErrInvalidNodeAuthSig)
 }
 
-// SignSignRequest signs a SignRequest in-place using the relay's nodePrivkey.
-func SignSignRequest(r *sshcastv1.SignRequest, relayPrivkey ed25519.PrivateKey) error {
+// SignSignRequest signs a SignRequest in-place using the relay's nodePrivkey (v1 Ed25519 or v2 Hybrid).
+func SignSignRequest(r *sshcastv1.SignRequest, relayPrivkey *PrivateKey) error {
 	if r == nil || r.RelayGrant == nil {
 		return ErrNilSignRequest
 	}
+	if relayPrivkey == nil {
+		return ErrNilPrivateKey
+	}
 	msg := CanonicalSignRequestBytes(r)
-	r.RelaySignature = ed25519.Sign(relayPrivkey, msg)
+	sig, err := relayPrivkey.SignMessage(msg)
+	if err != nil {
+		return err
+	}
+	r.RelaySignature = sig
 	return nil
 }
 
 // VerifySignRequest verifies the relay's NodeGrant, enforces ProcessContext.Hostname == RelayGrant.NodeId,
-// and verifies the end-to-end relay Ed25519 signature over the SignRequest.
+// and verifies the end-to-end relay signature over the SignRequest.
 func VerifySignRequest(r *sshcastv1.SignRequest, nowUnixSec uint64) error {
 	if r == nil || r.GetRelayGrant() == nil {
 		return ErrNilSignRequest
@@ -360,12 +743,6 @@ func VerifySignRequest(r *sshcastv1.SignRequest, nowUnixSec uint64) error {
 	if r.GetProcessContext() != nil && r.GetProcessContext().GetHostname() != grant.GetNodeId() {
 		return fmt.Errorf("%w: context=%q vs grant=%q", ErrHostnameMismatch, r.GetProcessContext().GetHostname(), grant.GetNodeId())
 	}
-	if len(r.GetRelaySignature()) != ed25519.SignatureSize {
-		return ErrInvalidSigLength
-	}
 	msg := CanonicalSignRequestBytes(r)
-	if !ed25519.Verify(ed25519.PublicKey(grant.GetNodePubkey()), msg, r.GetRelaySignature()) {
-		return ErrInvalidRelayGrantSig
-	}
-	return nil
+	return verifySignatureBytesWithErr(grant.GetNodePubkey(), msg, r.GetRelaySignature(), ErrInvalidRelayGrantSig)
 }
