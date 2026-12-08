@@ -1,6 +1,6 @@
 [package]
 name = "sshcast-proto"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 build = false
 description = "Shared Protobuf definitions, Hybrid P-384 + ML-DSA-65 / Ed25519 NodeGrant cryptography, RFC 4252 SSH payload parser, and enrollment bundle codec for Sshcast"
