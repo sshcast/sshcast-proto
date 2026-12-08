@@ -1,11 +1,16 @@
+use crate::ecdsa_ssh::{
+    parse_openssh_ecdsa_private_fields, parse_sec1_ec_der, EcdsaPrivateKey,
+};
 use crate::openssh_cipher::decrypt_openssh_private_section;
 use crate::rsa_ssh::{
-    parse_classic_rsa_pem, parse_openssh_rsa_private_fields, RsaPrivateKey,
+    extract_classic_pem_der, parse_openssh_rsa_private_fields, parse_pkcs1_der, parse_pkcs8_der,
+    read_asn1_tag_and_value, RsaPrivateKey,
 };
 use crate::v1::{PublicKey, SshAuthContext};
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use p384::elliptic_curve::zeroize::Zeroizing;
 #[cfg(not(target_arch = "wasm32"))]
 use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
@@ -13,6 +18,11 @@ use thiserror::Error;
 
 const SSH_MSG_USERAUTH_REQUEST: u8 = 50;
 const OPENSSH_AUTH_MAGIC: &[u8] = b"openssh-key-v1\0";
+
+// PKCS#8 AlgorithmIdentifier OIDs (DER value bytes)
+const OID_RSA_ENCRYPTION: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+const OID_EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+const OID_ED25519: &[u8] = &[0x2b, 0x65, 0x70];
 
 #[derive(Debug, Error)]
 pub enum SshKeyError {
@@ -26,7 +36,7 @@ pub enum SshKeyError {
     UnsupportedCipher(String),
     #[error("unsupported OpenSSH KDF '{0}'")]
     UnsupportedKdf(String),
-    #[error("unsupported SSH key type '{0}' (supported: ssh-ed25519, ssh-rsa)")]
+    #[error("unsupported SSH key type '{0}' (supported: ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, ssh-ed25519, ssh-rsa)")]
     UnsupportedKeyType(String),
     #[error("SSH signature verification failed: {0}")]
     SignatureVerificationFailed(String),
@@ -36,6 +46,7 @@ pub enum SshKeyError {
 enum PrivateKeyInner {
     Ed25519(SigningKey),
     Rsa(RsaPrivateKey),
+    Ecdsa(EcdsaPrivateKey),
 }
 
 /// An in-memory SSH private key capable of advertising its RFC 4253 public key blob
@@ -79,6 +90,54 @@ impl LoadedSshKey {
         }
     }
 
+    pub(crate) fn from_ecdsa_private_key(
+        ecdsa_key: EcdsaPrivateKey,
+        comment: impl Into<String>,
+    ) -> Self {
+        let key_blob = ecdsa_key.public_key_blob();
+        let public_key = parse_public_key_blob(key_blob, comment);
+        Self {
+            inner: PrivateKeyInner::Ecdsa(ecdsa_key),
+            public_key,
+        }
+    }
+
+    /// Deterministically derives an `ecdsa-sha2-nistp384` `LoadedSshKey` from >= 48 bytes of entropy.
+    pub fn from_ecdsa_p384_seed(
+        seed: &[u8],
+        comment: impl Into<String>,
+    ) -> Result<Self, SshKeyError> {
+        let ecdsa_key = EcdsaPrivateKey::from_p384_seed(seed)?;
+        Ok(Self::from_ecdsa_private_key(ecdsa_key, comment))
+    }
+
+    /// Deterministically derives an `ecdsa-sha2-nistp521` `LoadedSshKey` from >= 66 bytes of entropy.
+    pub fn from_ecdsa_p521_seed(
+        seed: &[u8],
+        comment: impl Into<String>,
+    ) -> Result<Self, SshKeyError> {
+        let ecdsa_key = EcdsaPrivateKey::from_p521_seed(seed)?;
+        Ok(Self::from_ecdsa_private_key(ecdsa_key, comment))
+    }
+
+    /// Generates a fresh random `ecdsa-sha2-nistp384` private key.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn generate_ecdsa_p384(comment: impl Into<String>) -> Self {
+        Self::from_ecdsa_private_key(EcdsaPrivateKey::generate_p384(), comment)
+    }
+
+    /// Generates a fresh random `ecdsa-sha2-nistp521` private key.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn generate_ecdsa_p521(comment: impl Into<String>) -> Self {
+        Self::from_ecdsa_private_key(EcdsaPrivateKey::generate_p521(), comment)
+    }
+
+    /// Generates a fresh random private key using the recommended default (`ecdsa-sha2-nistp384`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn generate_default(comment: impl Into<String>) -> Self {
+        Self::generate_ecdsa_p384(comment)
+    }
+
     /// Generates a fresh random `ssh-ed25519` private key.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn generate_ed25519(comment: impl Into<String>) -> Self {
@@ -86,17 +145,63 @@ impl LoadedSshKey {
         Self::from_ed25519_signing_key(signing_key, comment)
     }
 
-    /// Parses an OpenSSH private key (`-----BEGIN OPENSSH PRIVATE KEY-----`) or classic RSA/PKCS#8 PEM
-    /// (`-----BEGIN RSA PRIVATE KEY-----`, `-----BEGIN PRIVATE KEY-----`).
+    /// Parses an OpenSSH private key (`-----BEGIN OPENSSH PRIVATE KEY-----`) or classic SEC1/PKCS#1/PKCS#8 PEM
+    /// (`-----BEGIN EC PRIVATE KEY-----`, `-----BEGIN RSA PRIVATE KEY-----`, `-----BEGIN PRIVATE KEY-----`).
     /// Supports both unencrypted keys (`ciphername = "none"`) and passphrase-encrypted keys
     /// (`kdfname = "bcrypt"` with `aes256-ctr` or `chacha20-poly1305@openssh.com`).
     pub fn parse_openssh_pem(pem: &str, passphrase: Option<&str>) -> Result<Self, SshKeyError> {
         let trimmed = pem.trim();
         if trimmed.contains("-----BEGIN RSA PRIVATE KEY-----")
+            || trimmed.contains("-----BEGIN EC PRIVATE KEY-----")
             || trimmed.contains("-----BEGIN PRIVATE KEY-----")
+            || trimmed.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
         {
-            let (rsa_key, comment) = parse_classic_rsa_pem(trimmed, passphrase)?;
-            return Ok(Self::from_rsa_private_key(rsa_key, comment));
+            let (header_kind, der) = extract_classic_pem_der(trimmed, passphrase)?;
+            match header_kind {
+                "PKCS1" => {
+                    let rsa_key = parse_pkcs1_der(&der)?;
+                    return Ok(Self::from_rsa_private_key(rsa_key, "rsa-pem-key"));
+                }
+                "SEC1" => {
+                    let ec_key = parse_sec1_ec_der(&der, None)?;
+                    return Ok(Self::from_ecdsa_private_key(ec_key, "ecdsa-pem-key"));
+                }
+                "PKCS8" => {
+                    let (alg_oid, param_oid, priv_octet) = parse_pkcs8_der(&der)?;
+                    if alg_oid == OID_RSA_ENCRYPTION {
+                        let rsa_key = parse_pkcs1_der(priv_octet)?;
+                        return Ok(Self::from_rsa_private_key(rsa_key, "rsa-pkcs8-key"));
+                    }
+                    if alg_oid == OID_EC_PUBLIC_KEY {
+                        let ec_key = parse_sec1_ec_der(priv_octet, param_oid)?;
+                        return Ok(Self::from_ecdsa_private_key(ec_key, "ecdsa-pkcs8-key"));
+                    }
+                    if alg_oid == OID_ED25519 {
+                        let mut cur = priv_octet;
+                        let seed_bytes = read_asn1_tag_and_value(&mut cur, 0x04).ok_or_else(|| {
+                            SshKeyError::InvalidFormat(
+                                "invalid PKCS#8 Ed25519 privateKey OCTET STRING".to_string(),
+                            )
+                        })?;
+                        let seed: Zeroizing<[u8; 32]> = Zeroizing::new(
+                            seed_bytes.try_into().map_err(|_| {
+                                SshKeyError::InvalidFormat(
+                                    "invalid PKCS#8 Ed25519 seed length".to_string(),
+                                )
+                            })?,
+                        );
+                        return Ok(Self::from_ed25519_signing_key(
+                            SigningKey::from_bytes(&seed),
+                            "ed25519-pkcs8-key",
+                        ));
+                    }
+                    return Err(SshKeyError::UnsupportedKeyType(format!(
+                        "pkcs8-oid-{}",
+                        hex::encode(alg_oid)
+                    )));
+                }
+                _ => unreachable!(),
+            }
         }
 
         let b64_body = extract_openssh_pem_body(pem)?;
@@ -201,6 +306,11 @@ impl LoadedSshKey {
                 let (rsa_key, comment) = parse_openssh_rsa_private_fields(&mut priv_cursor)?;
                 Ok(Self::from_rsa_private_key(rsa_key, comment))
             }
+            "ecdsa-sha2-nistp384" | "ecdsa-sha2-nistp521" => {
+                let (ecdsa_key, comment) =
+                    parse_openssh_ecdsa_private_fields(&key_type, &mut priv_cursor)?;
+                Ok(Self::from_ecdsa_private_key(ecdsa_key, comment))
+            }
             _ => Err(SshKeyError::UnsupportedKeyType(key_type)),
         }
     }
@@ -227,6 +337,9 @@ impl LoadedSshKey {
             }
             PrivateKeyInner::Rsa(rsa_key) => {
                 rsa_key.write_openssh_private_fields(&mut priv_section, &self.public_key.comment);
+            }
+            PrivateKeyInner::Ecdsa(ecdsa_key) => {
+                ecdsa_key.write_openssh_private_fields(&mut priv_section, &self.public_key.comment);
             }
         }
 
@@ -287,10 +400,11 @@ impl LoadedSshKey {
                 Ok(sig_blob)
             }
             PrivateKeyInner::Rsa(rsa_key) => rsa_key.sign_ssh_data(data, flags),
+            PrivateKeyInner::Ecdsa(ecdsa_key) => ecdsa_key.sign_ssh_data(data),
         }
     }
 
-    /// Verifies an RFC 4253 / RFC 8332 signature blob against `data`.
+    /// Verifies an RFC 4253 / RFC 5656 / RFC 8332 signature blob against `data`.
     pub fn verify_ssh_signature_blob(
         &self,
         data: &[u8],
@@ -321,6 +435,9 @@ impl LoadedSshKey {
                     .map_err(|e| SshKeyError::SignatureVerificationFailed(e.to_string()))
             }
             PrivateKeyInner::Rsa(rsa_key) => rsa_key.verify_ssh_signature(data, &algo, raw_sig),
+            PrivateKeyInner::Ecdsa(ecdsa_key) => {
+                ecdsa_key.verify_ssh_signature(data, &algo, raw_sig)
+            }
         }
     }
 }
@@ -357,16 +474,55 @@ fn extract_openssh_pem_body(pem: &str) -> Result<String, SshKeyError> {
     Ok(body)
 }
 
-fn write_ssh_bytes(buf: &mut Vec<u8>, data: &[u8]) {
+pub(crate) fn write_ssh_bytes(buf: &mut Vec<u8>, data: &[u8]) {
     buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
     buf.extend_from_slice(data);
 }
 
-fn write_ssh_string(buf: &mut Vec<u8>, s: &str) {
+pub(crate) fn write_ssh_string(buf: &mut Vec<u8>, s: &str) {
     write_ssh_bytes(buf, s.as_bytes());
 }
 
-fn read_u8<'a>(cursor: &mut &'a [u8]) -> Option<u8> {
+pub(crate) fn write_ssh_mpint(buf: &mut Vec<u8>, be_bytes: &[u8]) {
+    let mut s = be_bytes;
+    while !s.is_empty() && s[0] == 0 {
+        s = &s[1..];
+    }
+    if s.is_empty() {
+        write_ssh_bytes(buf, &[]);
+        return;
+    }
+    if (s[0] & 0x80) != 0 {
+        buf.extend_from_slice(&((s.len() + 1) as u32).to_be_bytes());
+        buf.push(0x00);
+        buf.extend_from_slice(s);
+    } else {
+        write_ssh_bytes(buf, s);
+    }
+}
+
+pub(crate) fn decode_ssh_mpint_fixed<const N: usize>(raw: &[u8]) -> Result<[u8; N], SshKeyError> {
+    if !raw.is_empty() && (raw[0] & 0x80) != 0 {
+        return Err(SshKeyError::InvalidFormat(
+            "negative SSH mpint is not allowed".to_string(),
+        ));
+    }
+    let mut s = raw;
+    while !s.is_empty() && s[0] == 0 {
+        s = &s[1..];
+    }
+    if s.is_empty() || s.len() > N {
+        return Err(SshKeyError::InvalidFormat(format!(
+            "invalid SSH mpint length {} (expected 1..={N})",
+            s.len()
+        )));
+    }
+    let mut out = [0u8; N];
+    out[N - s.len()..].copy_from_slice(s);
+    Ok(out)
+}
+
+pub(crate) fn read_u8<'a>(cursor: &mut &'a [u8]) -> Option<u8> {
     if cursor.is_empty() {
         return None;
     }
@@ -375,7 +531,7 @@ fn read_u8<'a>(cursor: &mut &'a [u8]) -> Option<u8> {
     Some(val)
 }
 
-fn read_u32<'a>(cursor: &mut &'a [u8]) -> Option<u32> {
+pub(crate) fn read_u32<'a>(cursor: &mut &'a [u8]) -> Option<u32> {
     if cursor.len() < 4 {
         return None;
     }
@@ -384,7 +540,7 @@ fn read_u32<'a>(cursor: &mut &'a [u8]) -> Option<u32> {
     Some(val)
 }
 
-fn read_bytes<'a>(cursor: &mut &'a [u8]) -> Option<&'a [u8]> {
+pub(crate) fn read_bytes<'a>(cursor: &mut &'a [u8]) -> Option<&'a [u8]> {
     let len = read_u32(cursor)? as usize;
     if cursor.len() < len {
         return None;
@@ -394,7 +550,7 @@ fn read_bytes<'a>(cursor: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(slice)
 }
 
-fn read_string<'a>(cursor: &mut &'a [u8]) -> Option<String> {
+pub(crate) fn read_string<'a>(cursor: &mut &'a [u8]) -> Option<String> {
     let bytes = read_bytes(cursor)?;
     std::str::from_utf8(bytes).ok().map(ToOwned::to_owned)
 }

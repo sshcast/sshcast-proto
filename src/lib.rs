@@ -6,6 +6,7 @@ pub mod bundle;
 pub mod crypto;
 pub(crate) mod des3_pem;
 pub mod dns;
+pub(crate) mod ecdsa_ssh;
 pub(crate) mod openssh_cipher;
 pub mod p2p;
 pub(crate) mod rsa_ssh;
@@ -659,5 +660,240 @@ O/ovlk9wRix3IoPnrJfrDxYCOePLCipAMH2xbnNOPT+xA2MZg8a/tTAcFM+f9uEq
         };
         sign_node_grant(&mut grant, &user_sk);
         assert!(verify_node_grant(&grant, 1_750_000_000).is_ok());
+    }
+
+    #[test]
+    fn test_openssh_ecdsa_p384_and_p521_parse_sign_and_interop() {
+        use super::ssh::{LoadedSshKey, SshKeyError};
+        use base64::engine::general_purpose::STANDARD;
+        use base64::Engine;
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+
+        let challenge = b"SSH2_AGENTC_SIGN_REQUEST ECDSA P-384/P-521 test payload";
+
+        // 1. Seed derivation determinism & short-seed rejection
+        assert!(LoadedSshKey::from_ecdsa_p384_seed(&[0x11; 47], "short").is_err());
+        assert!(LoadedSshKey::from_ecdsa_p521_seed(&[0x22; 65], "short").is_err());
+
+        let k384_a = LoadedSshKey::from_ecdsa_p384_seed(&[0x33; 64], "seed384@test").unwrap();
+        let k384_b = LoadedSshKey::from_ecdsa_p384_seed(&[0x33; 64], "seed384@test").unwrap();
+        assert_eq!(k384_a.key_blob(), k384_b.key_blob());
+        assert_eq!(k384_a.key_type(), "ecdsa-sha2-nistp384");
+
+        let k521_a = LoadedSshKey::from_ecdsa_p521_seed(&[0x44; 80], "seed521@test").unwrap();
+        let k521_b = LoadedSshKey::from_ecdsa_p521_seed(&[0x44; 80], "seed521@test").unwrap();
+        assert_eq!(k521_a.key_blob(), k521_b.key_blob());
+        assert_eq!(k521_a.key_type(), "ecdsa-sha2-nistp521");
+
+        // 2. Roundtrip generated keys (default P-384 + explicit P-521)
+        let def_key = LoadedSshKey::generate_default("default-p384@test");
+        assert_eq!(def_key.key_type(), "ecdsa-sha2-nistp384");
+        let p521_key = LoadedSshKey::generate_ecdsa_p521("p521@test");
+        assert_eq!(p521_key.key_type(), "ecdsa-sha2-nistp521");
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("sshcast_ecdsa_key_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        for (idx, (generated, expected_type, bits_str)) in [
+            (&def_key, "ecdsa-sha2-nistp384", "384"),
+            (&p521_key, "ecdsa-sha2-nistp521", "521"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // 2a. Internal PEM roundtrip + sign/verify
+            let pem = generated.to_openssh_pem();
+            let reparsed = LoadedSshKey::parse_openssh_pem(&pem, None).unwrap();
+            assert_eq!(reparsed.key_type(), expected_type);
+            assert_eq!(reparsed.key_blob(), generated.key_blob());
+            assert_eq!(reparsed.fingerprint_sha256(), generated.fingerprint_sha256());
+            assert_eq!(reparsed.comment(), generated.comment());
+            let sig = reparsed.sign_ssh_data(challenge, 0).unwrap();
+            reparsed.verify_ssh_signature_blob(challenge, &sig).unwrap();
+
+            // 2b. Verify ssh-keygen agrees on public key blob & SHA256 fingerprint for our exported PEM
+            let exported_path = tmp_dir.join(format!("exported_{idx}"));
+            std::fs::write(&exported_path, &pem).unwrap();
+            #[cfg(unix)]
+            std::fs::set_permissions(&exported_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+            let y_out = std::process::Command::new("ssh-keygen")
+                .args(["-y", "-f", exported_path.to_str().unwrap()])
+                .output()
+                .unwrap();
+            assert!(
+                y_out.status.success(),
+                "ssh-keygen -y failed: {}",
+                String::from_utf8_lossy(&y_out.stderr)
+            );
+            let y_line = String::from_utf8(y_out.stdout).unwrap();
+            let mut parts = y_line.split_whitespace();
+            assert_eq!(parts.next(), Some(expected_type));
+            assert_eq!(parts.next(), Some(STANDARD.encode(generated.key_blob()).as_str()));
+
+            let lf_out = std::process::Command::new("ssh-keygen")
+                .args(["-lf", exported_path.to_str().unwrap()])
+                .output()
+                .unwrap();
+            assert!(
+                lf_out.status.success(),
+                "ssh-keygen -lf failed: {}",
+                String::from_utf8_lossy(&lf_out.stderr)
+            );
+            let lf_line = String::from_utf8(lf_out.stdout).unwrap();
+            assert!(
+                lf_line.contains(generated.fingerprint_sha256()),
+                "fingerprint mismatch: {lf_line} vs {}",
+                generated.fingerprint_sha256()
+            );
+
+            // 2c. OpenSSH unencrypted, aes256-ctr, chacha20-poly1305, SEC1 PEM, PKCS#8
+            let plain_path = tmp_dir.join(format!("openssh_plain_{idx}"));
+            let st = std::process::Command::new("ssh-keygen")
+                .args([
+                    "-q",
+                    "-t",
+                    "ecdsa",
+                    "-b",
+                    bits_str,
+                    "-N",
+                    "",
+                    "-C",
+                    "openssh-plain@test",
+                    "-f",
+                    plain_path.to_str().unwrap(),
+                ])
+                .status()
+                .unwrap();
+            assert!(st.success());
+            let loaded =
+                LoadedSshKey::parse_openssh_pem(&std::fs::read_to_string(&plain_path).unwrap(), None)
+                    .unwrap();
+            assert_eq!(loaded.key_type(), expected_type);
+            assert_eq!(loaded.comment(), "openssh-plain@test");
+            let sig = loaded.sign_ssh_data(challenge, 0).unwrap();
+            loaded.verify_ssh_signature_blob(challenge, &sig).unwrap();
+
+            for cipher in ["aes256-ctr", "chacha20-poly1305@openssh.com"] {
+                let enc_path = tmp_dir.join(format!("openssh_{cipher}_{idx}"));
+                let st = std::process::Command::new("ssh-keygen")
+                    .args([
+                        "-q",
+                        "-t",
+                        "ecdsa",
+                        "-b",
+                        bits_str,
+                        "-a",
+                        "4",
+                        "-Z",
+                        cipher,
+                        "-N",
+                        "ecdsa-passphrase",
+                        "-C",
+                        "openssh-enc@test",
+                        "-f",
+                        enc_path.to_str().unwrap(),
+                    ])
+                    .status()
+                    .unwrap();
+                assert!(st.success());
+                let enc_pem = std::fs::read_to_string(&enc_path).unwrap();
+                assert!(matches!(
+                    LoadedSshKey::parse_openssh_pem(&enc_pem, None),
+                    Err(SshKeyError::PassphraseRequired)
+                ));
+                assert!(matches!(
+                    LoadedSshKey::parse_openssh_pem(&enc_pem, Some("wrong")),
+                    Err(SshKeyError::InvalidPassphrase)
+                ));
+                let loaded_enc =
+                    LoadedSshKey::parse_openssh_pem(&enc_pem, Some("ecdsa-passphrase")).unwrap();
+                assert_eq!(loaded_enc.key_type(), expected_type);
+                let sig = loaded_enc.sign_ssh_data(challenge, 0).unwrap();
+                loaded_enc.verify_ssh_signature_blob(challenge, &sig).unwrap();
+            }
+
+            // SEC1 PEM (-m PEM)
+            let sec1_path = tmp_dir.join(format!("sec1_pem_{idx}"));
+            let st = std::process::Command::new("ssh-keygen")
+                .args([
+                    "-q",
+                    "-t",
+                    "ecdsa",
+                    "-b",
+                    bits_str,
+                    "-m",
+                    "PEM",
+                    "-N",
+                    "",
+                    "-f",
+                    sec1_path.to_str().unwrap(),
+                ])
+                .status()
+                .unwrap();
+            assert!(st.success());
+            let sec1_pem = std::fs::read_to_string(&sec1_path).unwrap();
+            assert!(sec1_pem.contains("BEGIN EC PRIVATE KEY"));
+            let loaded_sec1 = LoadedSshKey::parse_openssh_pem(&sec1_pem, None).unwrap();
+            assert_eq!(loaded_sec1.key_type(), expected_type);
+            let sec1_pub_path = tmp_dir.join(format!("sec1_pem_{idx}.pub"));
+            let sec1_pub_line = std::fs::read_to_string(&sec1_pub_path).unwrap();
+            assert_eq!(
+                sec1_pub_line.split_whitespace().nth(1),
+                Some(STANDARD.encode(loaded_sec1.key_blob()).as_str())
+            );
+            let sig = loaded_sec1.sign_ssh_data(challenge, 0).unwrap();
+            loaded_sec1.verify_ssh_signature_blob(challenge, &sig).unwrap();
+
+            // PKCS#8 (-m PKCS8)
+            let pkcs8_path = tmp_dir.join(format!("pkcs8_pem_{idx}"));
+            let st = std::process::Command::new("ssh-keygen")
+                .args([
+                    "-q",
+                    "-t",
+                    "ecdsa",
+                    "-b",
+                    bits_str,
+                    "-m",
+                    "PKCS8",
+                    "-N",
+                    "",
+                    "-f",
+                    pkcs8_path.to_str().unwrap(),
+                ])
+                .status()
+                .unwrap();
+            assert!(st.success());
+            let pkcs8_pem = std::fs::read_to_string(&pkcs8_path).unwrap();
+            assert!(pkcs8_pem.contains("BEGIN PRIVATE KEY"));
+            let loaded_pkcs8 = LoadedSshKey::parse_openssh_pem(&pkcs8_pem, None).unwrap();
+            assert_eq!(loaded_pkcs8.key_type(), expected_type);
+            let pkcs8_pub_path = tmp_dir.join(format!("pkcs8_pem_{idx}.pub"));
+            let pkcs8_pub_line = std::fs::read_to_string(&pkcs8_pub_path).unwrap();
+            assert_eq!(
+                pkcs8_pub_line.split_whitespace().nth(1),
+                Some(STANDARD.encode(loaded_pkcs8.key_blob()).as_str())
+            );
+            let sig = loaded_pkcs8.sign_ssh_data(challenge, 0).unwrap();
+            loaded_pkcs8.verify_ssh_signature_blob(challenge, &sig).unwrap();
+        }
+
+        // 3. P-256 remains rejected (256-bit curve)
+        let p256_path = tmp_dir.join("id_ecdsa_p256");
+        let st = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ecdsa", "-b", "256", "-N", "", "-f", p256_path.to_str().unwrap()])
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let p256_pem = std::fs::read_to_string(&p256_path).unwrap();
+        assert!(matches!(
+            LoadedSshKey::parse_openssh_pem(&p256_pem, None),
+            Err(SshKeyError::UnsupportedKeyType(ref t)) if t == "ecdsa-sha2-nistp256"
+        ));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

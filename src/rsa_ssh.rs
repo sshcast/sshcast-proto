@@ -1,4 +1,6 @@
-use crate::ssh::{parse_ssh_auth_context, SshKeyError};
+use crate::ssh::{
+    parse_ssh_auth_context, read_bytes, read_string, write_ssh_bytes, write_ssh_string, SshKeyError,
+};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use sha2::{Digest, Sha256, Sha512};
@@ -473,10 +475,16 @@ pub fn parse_openssh_rsa_private_fields(
     Ok((key, comment))
 }
 
-pub fn parse_classic_rsa_pem(
+pub(crate) fn extract_classic_pem_der(
     pem: &str,
     passphrase: Option<&str>,
-) -> Result<(RsaPrivateKey, String), SshKeyError> {
+) -> Result<(&'static str, Vec<u8>), SshKeyError> {
+    if pem.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----") {
+        return Err(SshKeyError::UnsupportedCipher(
+            "PKCS#8 ENCRYPTED PRIVATE KEY (PBES2)".to_string(),
+        ));
+    }
+
     let mut header_kind = "";
     let mut b64_body = String::new();
     let mut in_body = false;
@@ -487,6 +495,11 @@ pub fn parse_classic_rsa_pem(
         let trimmed = line.trim();
         if trimmed == "-----BEGIN RSA PRIVATE KEY-----" {
             header_kind = "PKCS1";
+            in_body = true;
+            continue;
+        }
+        if trimmed == "-----BEGIN EC PRIVATE KEY-----" {
+            header_kind = "SEC1";
             in_body = true;
             continue;
         }
@@ -541,14 +554,7 @@ pub fn parse_classic_rsa_pem(
         der = crate::des3_pem::decrypt_legacy_pem_der(alg, &iv, &der, pass.as_bytes())?;
     }
 
-    let pkcs1_der = if header_kind == "PKCS8" {
-        extract_pkcs1_from_pkcs8(&der)?
-    } else {
-        der.as_slice()
-    };
-
-    let rsa = parse_pkcs1_der(pkcs1_der)?;
-    Ok((rsa, "rsa-pem-key".to_string()))
+    Ok((header_kind, der))
 }
 
 fn decode_hex_bytes(hex_str: &str) -> Option<Vec<u8>> {
@@ -565,7 +571,10 @@ fn decode_hex_bytes(hex_str: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn read_asn1_tag_and_value<'a>(cursor: &mut &'a [u8], expected_tag: u8) -> Option<&'a [u8]> {
+pub(crate) fn read_asn1_tag_and_value<'a>(
+    cursor: &mut &'a [u8],
+    expected_tag: u8,
+) -> Option<&'a [u8]> {
     if cursor.len() < 2 || cursor[0] != expected_tag {
         return None;
     }
@@ -593,20 +602,40 @@ fn read_asn1_tag_and_value<'a>(cursor: &mut &'a [u8], expected_tag: u8) -> Optio
     Some(val)
 }
 
-fn extract_pkcs1_from_pkcs8(der: &[u8]) -> Result<&[u8], SshKeyError> {
+pub(crate) fn parse_pkcs8_der(der: &[u8]) -> Result<(&[u8], Option<&[u8]>, &[u8]), SshKeyError> {
     let mut cur = der;
     let mut seq = read_asn1_tag_and_value(&mut cur, 0x30)
         .ok_or_else(|| SshKeyError::InvalidFormat("invalid PKCS#8 outer SEQUENCE".to_string()))?;
     let _version = read_asn1_tag_and_value(&mut seq, 0x02)
         .ok_or_else(|| SshKeyError::InvalidFormat("invalid PKCS#8 version".to_string()))?;
-    let _alg_id = read_asn1_tag_and_value(&mut seq, 0x30)
+    let mut alg_seq = read_asn1_tag_and_value(&mut seq, 0x30)
         .ok_or_else(|| SshKeyError::InvalidFormat("invalid PKCS#8 AlgorithmIdentifier".to_string()))?;
+    let alg_oid = read_asn1_tag_and_value(&mut alg_seq, 0x06)
+        .ok_or_else(|| SshKeyError::InvalidFormat("invalid PKCS#8 algorithm OID".to_string()))?;
+    let param_oid = if !alg_seq.is_empty() {
+        if alg_seq[0] == 0x06 {
+            Some(read_asn1_tag_and_value(&mut alg_seq, 0x06).ok_or_else(|| {
+                SshKeyError::InvalidFormat("invalid PKCS#8 parameter OID".to_string())
+            })?)
+        } else if alg_seq[0] == 0x05 {
+            let _ = read_asn1_tag_and_value(&mut alg_seq, 0x05).ok_or_else(|| {
+                SshKeyError::InvalidFormat("invalid PKCS#8 NULL parameter".to_string())
+            })?;
+            None
+        } else {
+            return Err(SshKeyError::InvalidFormat(
+                "unsupported PKCS#8 AlgorithmIdentifier parameters".to_string(),
+            ));
+        }
+    } else {
+        None
+    };
     let priv_octet = read_asn1_tag_and_value(&mut seq, 0x04)
         .ok_or_else(|| SshKeyError::InvalidFormat("invalid PKCS#8 privateKey OCTET STRING".to_string()))?;
-    Ok(priv_octet)
+    Ok((alg_oid, param_oid, priv_octet))
 }
 
-fn parse_pkcs1_der(der: &[u8]) -> Result<RsaPrivateKey, SshKeyError> {
+pub(crate) fn parse_pkcs1_der(der: &[u8]) -> Result<RsaPrivateKey, SshKeyError> {
     let mut cur = der;
     let mut seq = read_asn1_tag_and_value(&mut cur, 0x30)
         .ok_or_else(|| SshKeyError::InvalidFormat("invalid PKCS#1 SEQUENCE".to_string()))?;
@@ -706,37 +735,4 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
     out[12..16].copy_from_slice(&h3.to_be_bytes());
     out[16..20].copy_from_slice(&h4.to_be_bytes());
     out
-}
-
-fn read_u32(cursor: &mut &[u8]) -> Option<u32> {
-    if cursor.len() < 4 {
-        return None;
-    }
-    let val = u32::from_be_bytes([cursor[0], cursor[1], cursor[2], cursor[3]]);
-    *cursor = &cursor[4..];
-    Some(val)
-}
-
-fn read_bytes<'a>(cursor: &mut &'a [u8]) -> Option<&'a [u8]> {
-    let len = read_u32(cursor)? as usize;
-    if cursor.len() < len {
-        return None;
-    }
-    let slice = &cursor[..len];
-    *cursor = &cursor[len..];
-    Some(slice)
-}
-
-fn read_string(cursor: &mut &[u8]) -> Option<String> {
-    let bytes = read_bytes(cursor)?;
-    String::from_utf8(bytes.to_vec()).ok()
-}
-
-fn write_ssh_bytes(buf: &mut Vec<u8>, data: &[u8]) {
-    buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    buf.extend_from_slice(data);
-}
-
-fn write_ssh_string(buf: &mut Vec<u8>, s: &str) {
-    write_ssh_bytes(buf, s.as_bytes());
 }
