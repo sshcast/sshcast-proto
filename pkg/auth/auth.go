@@ -5,7 +5,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
-	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -18,6 +17,7 @@ import (
 	"math/big"
 	"strings"
 
+	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 	sshcastv1 "stingr.net/go/sshcast-proto/gen/go/sshcast/v1"
 	"google.golang.org/protobuf/proto"
 )
@@ -83,7 +83,7 @@ type PrivateKey struct {
 	edPriv   ed25519.PrivateKey
 	seed49   []byte
 	p384Priv *ecdsa.PrivateKey
-	mldsaKey *mldsa.PrivateKey
+	mldsaKey *mldsa65.PrivateKey
 	pubBytes []byte
 }
 
@@ -152,10 +152,9 @@ func NewHybridPrivateKeyFromMasterSeed(masterSeed []byte) (*PrivateKey, error) {
 	hMl.Write([]byte("sshcast-hybrid-mldsa65-sk-v2\x00"))
 	hMl.Write(masterSeed)
 	digestMl := hMl.Sum(nil)
-	mldsaKey, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), digestMl[:32])
-	if err != nil {
-		return nil, fmt.Errorf("derive ML-DSA-65 key: %w", err)
-	}
+	var mldsaSeed [mldsa65.SeedSize]byte
+	copy(mldsaSeed[:], digestMl[:mldsa65.SeedSize])
+	mldsaPub, mldsaKey := mldsa65.NewKeyFromSeed(&mldsaSeed)
 
 	p384PubBytes, err := p384Key.PublicKey.Bytes()
 	if err != nil {
@@ -164,7 +163,10 @@ func NewHybridPrivateKeyFromMasterSeed(masterSeed []byte) (*PrivateKey, error) {
 	if len(p384PubBytes) != V2P384PubkeySize {
 		return nil, fmt.Errorf("unexpected P-384 public key length: %d", len(p384PubBytes))
 	}
-	mldsaPubBytes := mldsaKey.PublicKey().Bytes()
+	mldsaPubBytes, err := mldsaPub.MarshalBinary()
+	if err != nil {
+		return nil, fmt.Errorf("encode ML-DSA-65 public key: %w", err)
+	}
 	if len(mldsaPubBytes) != V2MlDsa65PubkeySize {
 		return nil, fmt.Errorf("unexpected ML-DSA-65 public key length: %d", len(mldsaPubBytes))
 	}
@@ -237,8 +239,8 @@ func (k *PrivateKey) SignMessage(msg []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	mlSig, err := k.mldsaKey.SignDeterministic(msg, nil)
-	if err != nil {
+	mlSig := make([]byte, mldsa65.SignatureSize)
+	if err := mldsa65.SignTo(k.mldsaKey, msg, nil, false, mlSig); err != nil {
 		return nil, err
 	}
 	if len(mlSig) != V2MlDsa65SigSize {
@@ -267,7 +269,8 @@ func ParsePublicKeyBytes(pk []byte) error {
 		if _, err := ecdsa.ParseUncompressedPublicKey(elliptic.P384(), p384Slice); err != nil {
 			return ErrInvalidKeyLength
 		}
-		if _, err := mldsa.NewPublicKey(mldsa.MLDSA65(), pk[1+V2P384PubkeySize:]); err != nil {
+		var mldsaPub mldsa65.PublicKey
+		if err := mldsaPub.UnmarshalBinary(pk[1+V2P384PubkeySize:]); err != nil {
 			return ErrInvalidKeyLength
 		}
 		return nil
@@ -295,8 +298,8 @@ func verifySignatureBytesWithErr(pk, msg, sig []byte, mismatchErr error) error {
 		if err != nil {
 			return ErrInvalidKeyLength
 		}
-		mldsaPub, err := mldsa.NewPublicKey(mldsa.MLDSA65(), pk[1+V2P384PubkeySize:])
-		if err != nil {
+		var mldsaPub mldsa65.PublicKey
+		if err := mldsaPub.UnmarshalBinary(pk[1+V2P384PubkeySize:]); err != nil {
 			return ErrInvalidKeyLength
 		}
 		if len(sig) != V2SigSize || sig[0] != AlgHybridP384MlDsa65 {
@@ -311,7 +314,7 @@ func verifySignatureBytesWithErr(pk, msg, sig []byte, mismatchErr error) error {
 		if !ecdsa.Verify(p384Pub, h[:], r, s) {
 			return mismatchErr
 		}
-		if err := mldsa.Verify(mldsaPub, msg, sig[1+V2P384SigSize:], nil); err != nil {
+		if !mldsa65.Verify(&mldsaPub, msg, nil, sig[1+V2P384SigSize:]) {
 			return mismatchErr
 		}
 		return nil

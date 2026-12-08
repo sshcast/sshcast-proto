@@ -182,8 +182,16 @@ func TestV2HybridSignVerifyAndTokens(t *testing.T) {
 
 	sum := sha256.Sum256(userPub)
 	t.Logf("GO_V2_USER_PK_SHA256=%x", sum)
+	const wantSHA256 = "03b6ebf3b142dcb93ae35cfec2bc363bd3a18abfd1fd4356fd853b0cb0113538"
+	if hex.EncodeToString(sum[:]) != wantSHA256 {
+		t.Fatalf("v2 user_pubkey SHA-256 mismatch: got %x, want %s", sum, wantSHA256)
+	}
 	uid := DeriveUserID(userPub)
 	t.Logf("GO_V2_USER_ID=%s", uid)
+	const wantUID = "sc_u_33828677bd90d0e5908dd9118d51db2c"
+	if uid != wantUID {
+		t.Fatalf("v2 user_id mismatch: got %s, want %s", uid, wantUID)
+	}
 
 	cert := &sshcastv1.UserCert{
 		UserId:           uid,
