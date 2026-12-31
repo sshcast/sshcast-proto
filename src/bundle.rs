@@ -57,6 +57,12 @@ pub struct EnrollmentBundleWire {
     pub node_privkey_seed_b64: String,
     /// Base64 URL-safe encoded protobuf `NodeGrant`.
     pub grant_proto_b64: String,
+    /// Base64 URL-safe encoded 32-byte symmetric key for encrypting exported SSH public keys (CLIENT & RELAY).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identities_key_b64: Option<String>,
+    /// Base64 URL-safe encoded 32-byte seed for the user's Hybrid KEM decryption key (CLIENT only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_enc_seed_b64: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +70,8 @@ pub struct EnrollmentBundle {
     pub servers: Vec<String>,
     pub node_signing_key: IdentitySigningKey,
     pub grant: NodeGrant,
+    pub identities_key_b64: Option<String>,
+    pub user_enc_seed_b64: Option<String>,
 }
 
 impl EnrollmentBundle {
@@ -72,10 +80,28 @@ impl EnrollmentBundle {
             servers,
             node_signing_key,
             grant,
+            identities_key_b64: None,
+            user_enc_seed_b64: None,
         }
     }
 
-    /// Encodes the enrollment bundle into a `sc2_<base64>` (v2 hybrid) or `sc1_<base64>` (legacy v1) token string.
+    pub fn new_with_e2ee(
+        servers: Vec<String>,
+        node_signing_key: IdentitySigningKey,
+        grant: NodeGrant,
+        identities_key_b64: Option<String>,
+        user_enc_seed_b64: Option<String>,
+    ) -> Self {
+        Self {
+            servers,
+            node_signing_key,
+            grant,
+            identities_key_b64,
+            user_enc_seed_b64,
+        }
+    }
+
+    /// Encodes the enrollment bundle into a `sc2_<base64>` (v2/v3 hybrid) or `sc1_<base64>` (legacy v1) token string.
     pub fn encode(&self) -> Result<String, BundleError> {
         let mut grant_bytes = Vec::new();
         self.grant
@@ -86,11 +112,14 @@ impl EnrollmentBundle {
             servers: self.servers.clone(),
             node_privkey_seed_b64: URL_SAFE_NO_PAD.encode(&*seed),
             grant_proto_b64: URL_SAFE_NO_PAD.encode(grant_bytes),
+            identities_key_b64: self.identities_key_b64.clone(),
+            user_enc_seed_b64: self.user_enc_seed_b64.clone(),
         };
         let json_bytes = serde_json::to_vec(&wire)?;
         let is_v2 = !self.node_signing_key.is_legacy_ed25519()
             || !is_legacy_ed25519_pubkey(&self.grant.user_pubkey)
             || !is_legacy_ed25519_pubkey(&self.grant.node_pubkey)
+            || !self.grant.user_enc_pubkey.is_empty()
             || self
                 .grant
                 .user_cert
@@ -131,6 +160,8 @@ impl EnrollmentBundle {
             servers: wire.servers,
             node_signing_key,
             grant,
+            identities_key_b64: wire.identities_key_b64,
+            user_enc_seed_b64: wire.user_enc_seed_b64,
         })
     }
 }

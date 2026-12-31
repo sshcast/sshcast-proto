@@ -1,4 +1,10 @@
-use crate::v1::{NodeAuth, NodeGrant, NodeRole, SignRequest, UserCert, ZellijTunnelFrame};
+use crate::e2ee::{
+    validate_encrypted_envelope, validate_hybrid_kem_pubkey, KEY_TAG_LEN,
+};
+use crate::v1::{
+    NodeAuth, NodeGrant, NodeRole, RelayZellijStatus, SignRequest, SignResponse, UserCert,
+    ZellijTunnelFrame,
+};
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -35,6 +41,12 @@ pub const DOMAIN_NODE_GRANT_V2: &[u8] = b"sshcast-node-grant-v2\x00";
 pub const DOMAIN_NODE_AUTH_V2: &[u8] = b"sshcast-rpc-auth-v2\x00";
 pub const DOMAIN_SIGN_REQUEST_V2: &[u8] = b"sshcast-sign-request-v2\x00";
 pub const DOMAIN_ZELLIJ_FRAME_V2: &[u8] = b"sshcast-zellij-frame-v2\x00";
+
+pub const DOMAIN_NODE_GRANT_V3: &[u8] = b"sshcast-node-grant-v3\x00";
+pub const DOMAIN_SIGN_REQUEST_V3: &[u8] = b"sshcast-sign-req-v3\x00";
+pub const DOMAIN_SIGN_RESPONSE_V3: &[u8] = b"sshcast-sign-resp-v3\x00";
+pub const DOMAIN_ZELLIJ_STATUS_V3: &[u8] = b"sshcast-zellij-status-v3\x00";
+pub const DOMAIN_DELETE_ACCOUNT_V1: &[u8] = b"sshcast-delete-account-v1\x00";
 
 pub const DEFAULT_MAX_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 
@@ -74,6 +86,16 @@ pub enum CryptoError {
     HostnameMismatch { hostname: String, node_id: String },
     #[error("invalid relay signature on sign request")]
     InvalidRelaySignature,
+    #[error("invalid client signature on sign response")]
+    InvalidClientSignature,
+    #[error("invalid user E2EE KEM public key in node grant")]
+    InvalidUserEncPubkey,
+    #[error("invalid encrypted E2EE payload")]
+    InvalidEncryptedPayload,
+    #[error("plaintext fields are prohibited in v3 E2EE messages")]
+    PlaintextFieldProhibited,
+    #[error("invalid key routing tag (expected 32 bytes)")]
+    InvalidKeyTag,
 }
 
 /// Protocol signing key supporting both legacy v1 Ed25519 (32-byte seed) and
@@ -464,13 +486,18 @@ pub fn verify_user_cert(
 }
 
 /// Returns the deterministic canonical byte representation of a `NodeGrant`.
+/// When `user_enc_pubkey` is present, uses `DOMAIN_NODE_GRANT_V3` and binds `user_enc_pubkey` into the signature.
 pub fn canonical_node_grant_bytes(g: &NodeGrant) -> Vec<u8> {
-    let domain = if is_legacy_ed25519_pubkey(&g.user_pubkey) {
+    let domain = if !g.user_enc_pubkey.is_empty() {
+        DOMAIN_NODE_GRANT_V3
+    } else if is_legacy_ed25519_pubkey(&g.user_pubkey) {
         DOMAIN_NODE_GRANT
     } else {
         DOMAIN_NODE_GRANT_V2
     };
-    let mut buf = Vec::with_capacity(256 + g.user_pubkey.len() + g.node_pubkey.len());
+    let mut buf = Vec::with_capacity(
+        256 + g.user_pubkey.len() + g.node_pubkey.len() + g.user_enc_pubkey.len(),
+    );
     buf.extend_from_slice(domain);
     append_str(&mut buf, &g.user_id);
     append_bytes(&mut buf, &g.user_pubkey);
@@ -479,6 +506,9 @@ pub fn canonical_node_grant_bytes(g: &NodeGrant) -> Vec<u8> {
     append_bytes(&mut buf, &g.node_pubkey);
     append_u64(&mut buf, g.issued_at_unix_sec);
     append_u64(&mut buf, g.expires_at_unix_sec);
+    if !g.user_enc_pubkey.is_empty() {
+        append_bytes(&mut buf, &g.user_enc_pubkey);
+    }
     buf
 }
 
@@ -508,7 +538,30 @@ pub fn canonical_node_auth_bytes(a: &NodeAuth) -> Vec<u8> {
 }
 
 /// Returns the deterministic canonical byte representation of a `SignRequest`.
+/// When `encrypted_payload` is present (v3 E2EE), signs only outer metadata + ciphertext envelope.
 pub fn canonical_sign_request_bytes(r: &SignRequest) -> Vec<u8> {
+    let relay_grant_sig = r
+        .relay_grant
+        .as_ref()
+        .map(|g| g.user_signature.as_slice())
+        .unwrap_or(&[]);
+
+    if let Some(enc) = &r.encrypted_payload {
+        let mut buf = Vec::with_capacity(
+            256 + r.key_tag.len() + enc.kem_encapsulation.len() + enc.nonce.len() + enc.ciphertext.len(),
+        );
+        buf.extend_from_slice(DOMAIN_SIGN_REQUEST_V3);
+        append_str(&mut buf, &r.request_id);
+        append_u64(&mut buf, r.timestamp_unix_ms);
+        append_bytes(&mut buf, &r.key_tag);
+        append_u32(&mut buf, enc.version);
+        append_bytes(&mut buf, &enc.kem_encapsulation);
+        append_bytes(&mut buf, &enc.nonce);
+        append_bytes(&mut buf, &enc.ciphertext);
+        append_bytes(&mut buf, relay_grant_sig);
+        return buf;
+    }
+
     let relay_pk = r
         .relay_grant
         .as_ref()
@@ -564,12 +617,72 @@ pub fn canonical_sign_request_bytes(r: &SignRequest) -> Vec<u8> {
         append_bytes(&mut buf, &[]);
     }
 
-    let relay_grant_sig = r
+    append_bytes(&mut buf, relay_grant_sig);
+    buf
+}
+
+/// Returns the deterministic canonical byte representation of a v3 E2EE `SignResponse`.
+pub fn canonical_sign_response_bytes(r: &SignResponse) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(256);
+    buf.extend_from_slice(DOMAIN_SIGN_RESPONSE_V3);
+    append_str(&mut buf, &r.request_id);
+    if let Some(enc) = &r.encrypted_payload {
+        append_u32(&mut buf, enc.version);
+        append_bytes(&mut buf, &enc.kem_encapsulation);
+        append_bytes(&mut buf, &enc.nonce);
+        append_bytes(&mut buf, &enc.ciphertext);
+    } else {
+        append_u32(&mut buf, 0);
+        append_bytes(&mut buf, &[]);
+        append_bytes(&mut buf, &[]);
+        append_bytes(&mut buf, &[]);
+    }
+    let client_grant_sig = r
+        .client_grant
+        .as_ref()
+        .map(|g| g.user_signature.as_slice())
+        .unwrap_or(&[]);
+    append_bytes(&mut buf, client_grant_sig);
+    buf
+}
+
+/// Returns the deterministic canonical byte representation of a v3 E2EE `RelayZellijStatus`.
+pub fn canonical_relay_zellij_status_bytes(s: &RelayZellijStatus) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(256);
+    buf.extend_from_slice(DOMAIN_ZELLIJ_STATUS_V3);
+    append_str(&mut buf, &s.node_id);
+    append_u64(&mut buf, s.updated_at_unix_ms);
+    if let Some(enc) = &s.encrypted_status {
+        append_u32(&mut buf, enc.version);
+        append_bytes(&mut buf, &enc.kem_encapsulation);
+        append_bytes(&mut buf, &enc.nonce);
+        append_bytes(&mut buf, &enc.ciphertext);
+    } else {
+        append_u32(&mut buf, 0);
+        append_bytes(&mut buf, &[]);
+        append_bytes(&mut buf, &[]);
+        append_bytes(&mut buf, &[]);
+    }
+    let relay_grant_sig = s
         .relay_grant
         .as_ref()
         .map(|g| g.user_signature.as_slice())
         .unwrap_or(&[]);
     append_bytes(&mut buf, relay_grant_sig);
+    buf
+}
+
+/// Returns the canonical byte transcript signed by the User Root key for `POST /api/v1/account/delete`.
+pub fn canonical_delete_account_bytes(
+    user_pubkey: &[u8],
+    timestamp_unix_ms: u64,
+    nonce: &[u8],
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(DOMAIN_DELETE_ACCOUNT_V1.len() + user_pubkey.len() + nonce.len() + 24);
+    buf.extend_from_slice(DOMAIN_DELETE_ACCOUNT_V1);
+    append_bytes(&mut buf, user_pubkey);
+    append_u64(&mut buf, timestamp_unix_ms);
+    append_bytes(&mut buf, nonce);
     buf
 }
 
@@ -584,10 +697,14 @@ pub fn sign_node_grant(grant: &mut NodeGrant, user_signing_key: &IdentitySigning
     grant.user_signature = user_signing_key.sign(&msg);
 }
 
-/// Verifies a `NodeGrant`'s structure, expiration, and user signature (plus embedded `UserCert` if present).
+/// Verifies a `NodeGrant`'s structure, optional `user_enc_pubkey`, expiration, and user signature (plus embedded `UserCert` if present).
 pub fn verify_node_grant(grant: &NodeGrant, now_unix_sec: u64) -> Result<(), CryptoError> {
     validate_public_key_bytes(&grant.user_pubkey)?;
     validate_public_key_bytes(&grant.node_pubkey)?;
+    if !grant.user_enc_pubkey.is_empty() {
+        validate_hybrid_kem_pubkey(&grant.user_enc_pubkey)
+            .map_err(|_| CryptoError::InvalidUserEncPubkey)?;
+    }
 
     if grant.user_id.is_empty() || grant.node_id.is_empty() {
         return Err(CryptoError::EmptyIdentity);
@@ -704,7 +821,8 @@ pub fn sign_sign_request(
     Ok(())
 }
 
-/// Verifies a `SignRequest` end-to-end against its `relay_grant` and checks `process_context.hostname == relay_grant.node_id`.
+/// Verifies a `SignRequest` end-to-end against its `relay_grant`.
+/// For v3 E2EE requests (`encrypted_payload` present), verifies the envelope structure and rejects any populated plaintext fields.
 pub fn verify_sign_request(req: &SignRequest, now_unix_sec: u64) -> Result<(), CryptoError> {
     let grant = req.relay_grant.as_ref().ok_or(CryptoError::MissingGrant)?;
     verify_node_grant(grant, now_unix_sec)?;
@@ -716,7 +834,20 @@ pub fn verify_sign_request(req: &SignRequest, now_unix_sec: u64) -> Result<(), C
         });
     }
 
-    if let Some(pc) = &req.process_context {
+    if let Some(enc) = &req.encrypted_payload {
+        if !req.key_blob.is_empty()
+            || !req.data.is_empty()
+            || req.flags != 0
+            || req.process_context.is_some()
+            || req.ssh_auth_context.is_some()
+        {
+            return Err(CryptoError::PlaintextFieldProhibited);
+        }
+        if req.key_tag.len() != KEY_TAG_LEN {
+            return Err(CryptoError::InvalidKeyTag);
+        }
+        validate_encrypted_envelope(enc, true).map_err(|_| CryptoError::InvalidEncryptedPayload)?;
+    } else if let Some(pc) = &req.process_context {
         if pc.hostname != grant.node_id {
             return Err(CryptoError::HostnameMismatch {
                 hostname: pc.hostname.clone(),
@@ -732,6 +863,116 @@ pub fn verify_sign_request(req: &SignRequest, now_unix_sec: u64) -> Result<(), C
         &grant.node_pubkey,
         &msg,
         &req.relay_signature,
+        CryptoError::InvalidRelaySignature,
+    )
+}
+
+/// Verifies a v3 E2EE `SignRequest`, requiring `encrypted_payload` and `user_enc_pubkey`.
+pub fn verify_sign_request_e2ee(req: &SignRequest, now_unix_sec: u64) -> Result<(), CryptoError> {
+    if req.encrypted_payload.is_none() {
+        return Err(CryptoError::InvalidEncryptedPayload);
+    }
+    let grant = req.relay_grant.as_ref().ok_or(CryptoError::MissingGrant)?;
+    if grant.user_enc_pubkey.is_empty() {
+        return Err(CryptoError::InvalidUserEncPubkey);
+    }
+    verify_sign_request(req, now_unix_sec)
+}
+
+/// Signs a v3 E2EE `SignResponse` in-place using the workstation's `IdentitySigningKey`.
+pub fn sign_sign_response(
+    resp: &mut SignResponse,
+    client_signing_key: &IdentitySigningKey,
+) -> Result<(), CryptoError> {
+    if resp.client_grant.is_none() {
+        return Err(CryptoError::MissingGrant);
+    }
+    if resp.encrypted_payload.is_none() {
+        return Err(CryptoError::InvalidEncryptedPayload);
+    }
+    let msg = canonical_sign_response_bytes(resp);
+    resp.client_signature = client_signing_key.sign(&msg);
+    Ok(())
+}
+
+/// Verifies a v3 E2EE `SignResponse` against its `client_grant` and rejects plaintext fields.
+pub fn verify_sign_response(resp: &SignResponse, now_unix_sec: u64) -> Result<(), CryptoError> {
+    let grant = resp.client_grant.as_ref().ok_or(CryptoError::MissingGrant)?;
+    verify_node_grant(grant, now_unix_sec)?;
+    if grant.role != NodeRole::Client as i32 {
+        return Err(CryptoError::RoleMismatch {
+            got: grant.role,
+            expected: NodeRole::Client as i32,
+        });
+    }
+    if grant.user_enc_pubkey.is_empty() {
+        return Err(CryptoError::InvalidUserEncPubkey);
+    }
+    if resp.approved || !resp.signature_blob.is_empty() || !resp.error_message.is_empty() {
+        return Err(CryptoError::PlaintextFieldProhibited);
+    }
+    let enc = resp
+        .encrypted_payload
+        .as_ref()
+        .ok_or(CryptoError::InvalidEncryptedPayload)?;
+    validate_encrypted_envelope(enc, true).map_err(|_| CryptoError::InvalidEncryptedPayload)?;
+    let msg = canonical_sign_response_bytes(resp);
+    verify_signature_bytes_with_err(
+        &grant.node_pubkey,
+        &msg,
+        &resp.client_signature,
+        CryptoError::InvalidClientSignature,
+    )
+}
+
+/// Signs a v3 E2EE `RelayZellijStatus` in-place using the relay's `IdentitySigningKey`.
+pub fn sign_relay_zellij_status(
+    status: &mut RelayZellijStatus,
+    relay_signing_key: &IdentitySigningKey,
+) -> Result<(), CryptoError> {
+    if status.relay_grant.is_none() {
+        return Err(CryptoError::MissingGrant);
+    }
+    if status.encrypted_status.is_none() {
+        return Err(CryptoError::InvalidEncryptedPayload);
+    }
+    let msg = canonical_relay_zellij_status_bytes(status);
+    status.relay_signature = relay_signing_key.sign(&msg);
+    Ok(())
+}
+
+/// Verifies a v3 E2EE `RelayZellijStatus` against its `relay_grant` and rejects plaintext session lists.
+pub fn verify_relay_zellij_status(
+    status: &RelayZellijStatus,
+    now_unix_sec: u64,
+) -> Result<(), CryptoError> {
+    let grant = status.relay_grant.as_ref().ok_or(CryptoError::MissingGrant)?;
+    verify_node_grant(grant, now_unix_sec)?;
+    if grant.role != NodeRole::Relay as i32 {
+        return Err(CryptoError::RoleMismatch {
+            got: grant.role,
+            expected: NodeRole::Relay as i32,
+        });
+    }
+    if grant.node_id != status.node_id {
+        return Err(CryptoError::HostnameMismatch {
+            hostname: status.node_id.clone(),
+            node_id: grant.node_id.clone(),
+        });
+    }
+    if !status.sessions.is_empty() || status.zellij_enabled {
+        return Err(CryptoError::PlaintextFieldProhibited);
+    }
+    let enc = status
+        .encrypted_status
+        .as_ref()
+        .ok_or(CryptoError::InvalidEncryptedPayload)?;
+    validate_encrypted_envelope(enc, true).map_err(|_| CryptoError::InvalidEncryptedPayload)?;
+    let msg = canonical_relay_zellij_status_bytes(status);
+    verify_signature_bytes_with_err(
+        &grant.node_pubkey,
+        &msg,
+        &status.relay_signature,
         CryptoError::InvalidRelaySignature,
     )
 }

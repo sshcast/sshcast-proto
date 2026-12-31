@@ -33,6 +33,14 @@ const (
 	V2MlDsa65SigSize          = 3309
 	V2SigSize                 = 1 + V2P384SigSize + V2MlDsa65SigSize // 3406
 
+	E2EEVersionV3        uint32 = 3
+	KemAlgHybridV3       byte   = 0x02
+	HybridKemPubkeySize         = 1282 // 1 + 97 + 1184
+	HybridKemEncapSize          = 1186 // 1 + 97 + 1088
+	AEADNonceSize               = 12
+	AEADTagSize                 = 16
+	KeyTagSize                  = 32
+
 	UserPubKeyPrefixV1     = "sc_pub_"
 	UserPubKeyPrefixV2     = "sc_pub2_"
 	OperatorPubKeyPrefixV1 = "sc_op_pub_"
@@ -42,11 +50,19 @@ const (
 	DomainNodeGrant   = "sshcast-node-grant-v1\x00"
 	DomainNodeAuth    = "sshcast-rpc-auth-v1\x00"
 	DomainSignRequest = "sshcast-sign-request-v1\x00"
+	DomainZellijFrame = "sshcast-zellij-frame-v1\x00"
 
 	DomainUserCertV2    = "sshcast-user-cert-v2\x00"
 	DomainNodeGrantV2   = "sshcast-node-grant-v2\x00"
 	DomainNodeAuthV2    = "sshcast-rpc-auth-v2\x00"
 	DomainSignRequestV2 = "sshcast-sign-request-v2\x00"
+	DomainZellijFrameV2 = "sshcast-zellij-frame-v2\x00"
+
+	DomainNodeGrantV3    = "sshcast-node-grant-v3\x00"
+	DomainSignRequestV3  = "sshcast-sign-req-v3\x00"
+	DomainSignResponseV3 = "sshcast-sign-resp-v3\x00"
+	DomainZellijStatusV3 = "sshcast-zellij-status-v3\x00"
+	DomainDeleteAcctV1   = "sshcast-delete-account-v1\x00"
 
 	UserCertPrefix = "sc_cert_"
 
@@ -75,6 +91,14 @@ var (
 	ErrRoleMismatch           = errors.New("node role does not match required role")
 	ErrHostnameMismatch       = errors.New("process_context.hostname does not match relay grant node_id")
 	ErrInvalidRelayGrantSig   = errors.New("invalid relay signature on sign request")
+	ErrInvalidClientSig       = errors.New("invalid client signature on sign response")
+	ErrInvalidUserEncPubkey   = errors.New("invalid user E2EE KEM public key in node grant")
+	ErrInvalidEncryptedEnv    = errors.New("invalid encrypted E2EE envelope")
+	ErrPlaintextProhibited    = errors.New("plaintext fields are prohibited in v3 E2EE messages")
+	ErrInvalidKeyTag          = errors.New("invalid key routing tag (expected 32 bytes)")
+	ErrNilSignResponse        = errors.New("sign response is nil")
+	ErrNilZellijStatus        = errors.New("relay zellij status is nil")
+	ErrNilZellijFrame         = errors.New("zellij tunnel frame is nil")
 	ErrSigVerifyFailed        = errors.New("signature verification failed")
 )
 
@@ -531,12 +555,15 @@ func DecodeUserCertToken(token string) (*sshcastv1.UserCert, error) {
 }
 
 // CanonicalNodeGrantBytes returns the deterministic byte representation of a NodeGrant.
+// When UserEncPubkey is non-empty, uses DomainNodeGrantV3 and binds UserEncPubkey into the signature.
 func CanonicalNodeGrantBytes(g *sshcastv1.NodeGrant) []byte {
 	domain := DomainNodeGrantV2
-	if IsLegacyEd25519Pubkey(g.GetUserPubkey()) {
+	if len(g.GetUserEncPubkey()) > 0 {
+		domain = DomainNodeGrantV3
+	} else if IsLegacyEd25519Pubkey(g.GetUserPubkey()) {
 		domain = DomainNodeGrant
 	}
-	buf := make([]byte, 0, 256+len(g.GetUserPubkey())+len(g.GetNodePubkey()))
+	buf := make([]byte, 0, 256+len(g.GetUserPubkey())+len(g.GetNodePubkey())+len(g.GetUserEncPubkey()))
 	buf = append(buf, domain...)
 	buf = appendString(buf, g.GetUserId())
 	buf = appendBytes(buf, g.GetUserPubkey())
@@ -545,6 +572,9 @@ func CanonicalNodeGrantBytes(g *sshcastv1.NodeGrant) []byte {
 	buf = appendBytes(buf, g.GetNodePubkey())
 	buf = appendU64(buf, g.GetIssuedAtUnixSec())
 	buf = appendU64(buf, g.GetExpiresAtUnixSec())
+	if len(g.GetUserEncPubkey()) > 0 {
+		buf = appendBytes(buf, g.GetUserEncPubkey())
+	}
 	return buf
 }
 
@@ -567,7 +597,26 @@ func CanonicalNodeAuthBytes(a *sshcastv1.NodeAuth) []byte {
 }
 
 // CanonicalSignRequestBytes returns the deterministic byte representation of a SignRequest.
+// When EncryptedPayload is non-nil (v3 E2EE), signs only outer metadata and the encrypted envelope.
 func CanonicalSignRequestBytes(r *sshcastv1.SignRequest) []byte {
+	var relayGrantSig []byte
+	if r.GetRelayGrant() != nil {
+		relayGrantSig = r.GetRelayGrant().GetUserSignature()
+	}
+	if enc := r.GetEncryptedPayload(); enc != nil {
+		buf := make([]byte, 0, 256+len(r.GetKeyTag())+len(enc.GetKemEncapsulation())+len(enc.GetNonce())+len(enc.GetCiphertext()))
+		buf = append(buf, DomainSignRequestV3...)
+		buf = appendString(buf, r.GetRequestId())
+		buf = appendU64(buf, r.GetTimestampUnixMs())
+		buf = appendBytes(buf, r.GetKeyTag())
+		buf = appendU32(buf, enc.GetVersion())
+		buf = appendBytes(buf, enc.GetKemEncapsulation())
+		buf = appendBytes(buf, enc.GetNonce())
+		buf = appendBytes(buf, enc.GetCiphertext())
+		buf = appendBytes(buf, relayGrantSig)
+		return buf
+	}
+
 	domain := DomainSignRequestV2
 	if r.GetRelayGrant() != nil && IsLegacyEd25519Pubkey(r.GetRelayGrant().GetNodePubkey()) {
 		domain = DomainSignRequest
@@ -606,12 +655,115 @@ func CanonicalSignRequestBytes(r *sshcastv1.SignRequest) []byte {
 	buf = appendString(buf, sc.GetPubkeyAlgorithm())
 	buf = appendBytes(buf, sc.GetSessionId())
 
+	buf = appendBytes(buf, relayGrantSig)
+	return buf
+}
+
+// CanonicalSignResponseBytes returns the deterministic byte representation of a v3 E2EE SignResponse.
+func CanonicalSignResponseBytes(r *sshcastv1.SignResponse) []byte {
+	buf := make([]byte, 0, 256)
+	buf = append(buf, DomainSignResponseV3...)
+	buf = appendString(buf, r.GetRequestId())
+	if enc := r.GetEncryptedPayload(); enc != nil {
+		buf = appendU32(buf, enc.GetVersion())
+		buf = appendBytes(buf, enc.GetKemEncapsulation())
+		buf = appendBytes(buf, enc.GetNonce())
+		buf = appendBytes(buf, enc.GetCiphertext())
+	} else {
+		buf = appendU32(buf, 0)
+		buf = appendBytes(buf, nil)
+		buf = appendBytes(buf, nil)
+		buf = appendBytes(buf, nil)
+	}
+	var clientGrantSig []byte
+	if r.GetClientGrant() != nil {
+		clientGrantSig = r.GetClientGrant().GetUserSignature()
+	}
+	buf = appendBytes(buf, clientGrantSig)
+	return buf
+}
+
+// CanonicalRelayZellijStatusBytes returns the deterministic byte representation of a v3 E2EE RelayZellijStatus.
+func CanonicalRelayZellijStatusBytes(s *sshcastv1.RelayZellijStatus) []byte {
+	buf := make([]byte, 0, 256)
+	buf = append(buf, DomainZellijStatusV3...)
+	buf = appendString(buf, s.GetNodeId())
+	buf = appendU64(buf, s.GetUpdatedAtUnixMs())
+	if enc := s.GetEncryptedStatus(); enc != nil {
+		buf = appendU32(buf, enc.GetVersion())
+		buf = appendBytes(buf, enc.GetKemEncapsulation())
+		buf = appendBytes(buf, enc.GetNonce())
+		buf = appendBytes(buf, enc.GetCiphertext())
+	} else {
+		buf = appendU32(buf, 0)
+		buf = appendBytes(buf, nil)
+		buf = appendBytes(buf, nil)
+		buf = appendBytes(buf, nil)
+	}
 	var relayGrantSig []byte
-	if r.GetRelayGrant() != nil {
-		relayGrantSig = r.GetRelayGrant().GetUserSignature()
+	if s.GetRelayGrant() != nil {
+		relayGrantSig = s.GetRelayGrant().GetUserSignature()
 	}
 	buf = appendBytes(buf, relayGrantSig)
 	return buf
+}
+
+// CanonicalZellijFrameBytes returns the canonical byte representation signed by ZellijTunnelFrame.SenderSignature.
+func CanonicalZellijFrameBytes(f *sshcastv1.ZellijTunnelFrame) []byte {
+	domain := DomainZellijFrameV2
+	if f.GetSenderGrant() != nil && IsLegacyEd25519Pubkey(f.GetSenderGrant().GetNodePubkey()) {
+		domain = DomainZellijFrame
+	}
+	buf := make([]byte, 0, 256+len(f.GetPayload()))
+	buf = append(buf, domain...)
+	var grantSig []byte
+	if f.GetSenderGrant() != nil {
+		grantSig = f.GetSenderGrant().GetUserSignature()
+	}
+	buf = appendBytes(buf, grantSig)
+	buf = appendString(buf, f.GetTunnelId())
+	buf = appendString(buf, f.GetRelayNodeId())
+	buf = appendString(buf, f.GetClientNodeId())
+	buf = appendU32(buf, uint32(f.GetFrameType()))
+	buf = appendBytes(buf, f.GetPayload())
+	return buf
+}
+
+// CanonicalDeleteAccountBytes returns the transcript signed by the User Root key for POST /api/v1/account/delete.
+func CanonicalDeleteAccountBytes(userPubkey []byte, timestampUnixMs uint64, nonce []byte) []byte {
+	buf := make([]byte, 0, len(DomainDeleteAcctV1)+len(userPubkey)+len(nonce)+24)
+	buf = append(buf, DomainDeleteAcctV1...)
+	buf = appendBytes(buf, userPubkey)
+	buf = appendU64(buf, timestampUnixMs)
+	buf = appendBytes(buf, nonce)
+	return buf
+}
+
+// ValidateEncryptedEnvelope checks basic structural invariants of a v3 EncryptedEnvelope.
+func ValidateEncryptedEnvelope(env *sshcastv1.EncryptedEnvelope, requireKem bool) error {
+	if env == nil || env.GetVersion() != E2EEVersionV3 {
+		return ErrInvalidEncryptedEnv
+	}
+	if len(env.GetNonce()) != AEADNonceSize || len(env.GetCiphertext()) < AEADTagSize {
+		return ErrInvalidEncryptedEnv
+	}
+	if requireKem {
+		encap := env.GetKemEncapsulation()
+		if len(encap) != HybridKemEncapSize || encap[0] != KemAlgHybridV3 {
+			return ErrInvalidEncryptedEnv
+		}
+	} else if len(env.GetKemEncapsulation()) != 0 {
+		return ErrInvalidEncryptedEnv
+	}
+	return nil
+}
+
+// ValidateUserEncPubkey checks structural validity of a 1282-byte Hybrid KEM public key.
+func ValidateUserEncPubkey(pk []byte) error {
+	if len(pk) != HybridKemPubkeySize || pk[0] != KemAlgHybridV3 || pk[1] != 0x04 {
+		return ErrInvalidUserEncPubkey
+	}
+	return nil
 }
 
 // SignNodeGrant signs g in-place using userPrivkey (v1 Ed25519 or v2 Hybrid).
@@ -635,7 +787,7 @@ func SignNodeGrant(g *sshcastv1.NodeGrant, userPrivkey *PrivateKey) error {
 	return nil
 }
 
-// VerifyNodeGrant verifies a NodeGrant's structure, expiration, and user signature.
+// VerifyNodeGrant verifies a NodeGrant's structure, optional UserEncPubkey, expiration, and user signature.
 func VerifyNodeGrant(g *sshcastv1.NodeGrant, nowUnixSec uint64) error {
 	if g == nil {
 		return ErrNilGrant
@@ -645,6 +797,11 @@ func VerifyNodeGrant(g *sshcastv1.NodeGrant, nowUnixSec uint64) error {
 	}
 	if err := ParsePublicKeyBytes(g.GetNodePubkey()); err != nil {
 		return err
+	}
+	if len(g.GetUserEncPubkey()) > 0 {
+		if err := ValidateUserEncPubkey(g.GetUserEncPubkey()); err != nil {
+			return err
+		}
 	}
 	if g.GetUserId() == "" || g.GetNodeId() == "" {
 		return ErrEmptyIdentity
@@ -730,8 +887,8 @@ func SignSignRequest(r *sshcastv1.SignRequest, relayPrivkey *PrivateKey) error {
 	return nil
 }
 
-// VerifySignRequest verifies the relay's NodeGrant, enforces ProcessContext.Hostname == RelayGrant.NodeId,
-// and verifies the end-to-end relay signature over the SignRequest.
+// VerifySignRequest verifies the relay's NodeGrant and end-to-end relay signature over the SignRequest.
+// For v3 E2EE requests (EncryptedPayload != nil), verifies envelope structure and rejects plaintext fields.
 func VerifySignRequest(r *sshcastv1.SignRequest, nowUnixSec uint64) error {
 	if r == nil || r.GetRelayGrant() == nil {
 		return ErrNilSignRequest
@@ -743,9 +900,148 @@ func VerifySignRequest(r *sshcastv1.SignRequest, nowUnixSec uint64) error {
 	if grant.GetRole() != sshcastv1.NodeRole_NODE_ROLE_RELAY {
 		return fmt.Errorf("%w: sign request grant role is %v", ErrRoleMismatch, grant.GetRole())
 	}
-	if r.GetProcessContext() != nil && r.GetProcessContext().GetHostname() != grant.GetNodeId() {
+	if enc := r.GetEncryptedPayload(); enc != nil {
+		if len(r.GetKeyBlob()) > 0 || len(r.GetData()) > 0 || r.GetFlags() != 0 || r.GetProcessContext() != nil || r.GetSshAuthContext() != nil {
+			return ErrPlaintextProhibited
+		}
+		if len(r.GetKeyTag()) != KeyTagSize {
+			return ErrInvalidKeyTag
+		}
+		if err := ValidateEncryptedEnvelope(enc, true); err != nil {
+			return err
+		}
+	} else if r.GetProcessContext() != nil && r.GetProcessContext().GetHostname() != grant.GetNodeId() {
 		return fmt.Errorf("%w: context=%q vs grant=%q", ErrHostnameMismatch, r.GetProcessContext().GetHostname(), grant.GetNodeId())
 	}
 	msg := CanonicalSignRequestBytes(r)
 	return verifySignatureBytesWithErr(grant.GetNodePubkey(), msg, r.GetRelaySignature(), ErrInvalidRelayGrantSig)
+}
+
+// VerifySignRequestE2EE enforces v3 E2EE SignRequest rules (EncryptedPayload + UserEncPubkey required).
+func VerifySignRequestE2EE(r *sshcastv1.SignRequest, nowUnixSec uint64) error {
+	if r == nil || r.GetEncryptedPayload() == nil {
+		return ErrInvalidEncryptedEnv
+	}
+	if err := ValidateUserEncPubkey(r.GetRelayGrant().GetUserEncPubkey()); err != nil {
+		return err
+	}
+	return VerifySignRequest(r, nowUnixSec)
+}
+
+// SignSignResponse signs a v3 E2EE SignResponse in-place using clientPrivkey.
+func SignSignResponse(r *sshcastv1.SignResponse, clientPrivkey *PrivateKey) error {
+	if r == nil || r.ClientGrant == nil {
+		return ErrNilSignResponse
+	}
+	if clientPrivkey == nil {
+		return ErrNilPrivateKey
+	}
+	if err := ValidateEncryptedEnvelope(r.GetEncryptedPayload(), true); err != nil {
+		return err
+	}
+	msg := CanonicalSignResponseBytes(r)
+	sig, err := clientPrivkey.SignMessage(msg)
+	if err != nil {
+		return err
+	}
+	r.ClientSignature = sig
+	return nil
+}
+
+// VerifySignResponse verifies a v3 E2EE SignResponse and rejects plaintext fields.
+func VerifySignResponse(r *sshcastv1.SignResponse, nowUnixSec uint64) error {
+	if r == nil || r.GetClientGrant() == nil {
+		return ErrNilSignResponse
+	}
+	grant := r.GetClientGrant()
+	if err := VerifyNodeGrant(grant, nowUnixSec); err != nil {
+		return err
+	}
+	if grant.GetRole() != sshcastv1.NodeRole_NODE_ROLE_CLIENT {
+		return fmt.Errorf("%w: sign response grant role is %v", ErrRoleMismatch, grant.GetRole())
+	}
+	if err := ValidateUserEncPubkey(grant.GetUserEncPubkey()); err != nil {
+		return err
+	}
+	if r.GetApproved() || len(r.GetSignatureBlob()) > 0 || r.GetErrorMessage() != "" {
+		return ErrPlaintextProhibited
+	}
+	if err := ValidateEncryptedEnvelope(r.GetEncryptedPayload(), true); err != nil {
+		return err
+	}
+	msg := CanonicalSignResponseBytes(r)
+	return verifySignatureBytesWithErr(grant.GetNodePubkey(), msg, r.GetClientSignature(), ErrInvalidClientSig)
+}
+
+// SignRelayZellijStatus signs a v3 E2EE RelayZellijStatus in-place using relayPrivkey.
+func SignRelayZellijStatus(s *sshcastv1.RelayZellijStatus, relayPrivkey *PrivateKey) error {
+	if s == nil || s.RelayGrant == nil {
+		return ErrNilZellijStatus
+	}
+	if relayPrivkey == nil {
+		return ErrNilPrivateKey
+	}
+	if err := ValidateEncryptedEnvelope(s.GetEncryptedStatus(), true); err != nil {
+		return err
+	}
+	msg := CanonicalRelayZellijStatusBytes(s)
+	sig, err := relayPrivkey.SignMessage(msg)
+	if err != nil {
+		return err
+	}
+	s.RelaySignature = sig
+	return nil
+}
+
+// VerifyRelayZellijStatus verifies a v3 E2EE RelayZellijStatus and rejects plaintext sessions.
+func VerifyRelayZellijStatus(s *sshcastv1.RelayZellijStatus, nowUnixSec uint64) error {
+	if s == nil || s.GetRelayGrant() == nil {
+		return ErrNilZellijStatus
+	}
+	grant := s.GetRelayGrant()
+	if err := VerifyNodeGrant(grant, nowUnixSec); err != nil {
+		return err
+	}
+	if grant.GetRole() != sshcastv1.NodeRole_NODE_ROLE_RELAY {
+		return fmt.Errorf("%w: zellij status grant role is %v", ErrRoleMismatch, grant.GetRole())
+	}
+	if grant.GetNodeId() != s.GetNodeId() {
+		return fmt.Errorf("%w: status=%q vs grant=%q", ErrHostnameMismatch, s.GetNodeId(), grant.GetNodeId())
+	}
+	if len(s.GetSessions()) > 0 || s.GetZellijEnabled() {
+		return ErrPlaintextProhibited
+	}
+	if err := ValidateEncryptedEnvelope(s.GetEncryptedStatus(), true); err != nil {
+		return err
+	}
+	msg := CanonicalRelayZellijStatusBytes(s)
+	return verifySignatureBytesWithErr(grant.GetNodePubkey(), msg, s.GetRelaySignature(), ErrInvalidRelayGrantSig)
+}
+
+// VerifyZellijTunnelFrame verifies a signed ZellijTunnelFrame control frame.
+func VerifyZellijTunnelFrame(f *sshcastv1.ZellijTunnelFrame, expectedRole sshcastv1.NodeRole, expectedUserPubkey []byte, nowUnixSec uint64) error {
+	if f == nil || f.GetSenderGrant() == nil {
+		return ErrNilZellijFrame
+	}
+	grant := f.GetSenderGrant()
+	if err := VerifyNodeGrant(grant, nowUnixSec); err != nil {
+		return err
+	}
+	if grant.GetRole() != expectedRole {
+		return fmt.Errorf("%w: zellij frame grant role is %v", ErrRoleMismatch, grant.GetRole())
+	}
+	if len(expectedUserPubkey) > 0 && !bytes.Equal(grant.GetUserPubkey(), expectedUserPubkey) {
+		return ErrInvalidGrantSig
+	}
+	expectedNodeID := grant.GetNodeId()
+	if expectedRole == sshcastv1.NodeRole_NODE_ROLE_RELAY {
+		expectedNodeID = f.GetRelayNodeId()
+	} else if expectedRole == sshcastv1.NodeRole_NODE_ROLE_CLIENT {
+		expectedNodeID = f.GetClientNodeId()
+	}
+	if grant.GetNodeId() != expectedNodeID {
+		return fmt.Errorf("%w: frame=%q vs grant=%q", ErrHostnameMismatch, expectedNodeID, grant.GetNodeId())
+	}
+	msg := CanonicalZellijFrameBytes(f)
+	return verifySignatureBytesWithErr(grant.GetNodePubkey(), msg, f.GetSenderSignature(), ErrInvalidRelayGrantSig)
 }

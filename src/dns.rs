@@ -337,20 +337,115 @@ pub fn parse_resolv_conf_nameservers(resolv_conf: &str) -> Vec<SocketAddr> {
     servers
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(windows)))]
 pub fn system_nameservers() -> Vec<SocketAddr> {
-    let mut servers = match std::fs::read_to_string("/etc/resolv.conf") {
+    match std::fs::read_to_string("/etc/resolv.conf") {
         Ok(raw) => parse_resolv_conf_nameservers(&raw),
         Err(_) => Vec::new(),
+    }
+}
+
+#[cfg(windows)]
+pub fn system_nameservers() -> Vec<SocketAddr> {
+    // On Windows, native resolution goes through DnsQuery_W so OS/VPN/NRPT/DoH settings apply.
+    Vec::new()
+}
+
+#[cfg(windows)]
+fn query_dns_txt_windows(qname: &str) -> Result<Vec<String>, String> {
+    use core::ffi::c_void;
+    use core::ptr;
+
+    const DNS_TYPE_TEXT: u16 = 0x0010;
+    const DNS_QUERY_STANDARD: u32 = 0x0000_0000;
+    const DNS_FREE_RECORD_LIST: i32 = 1;
+
+    #[repr(C)]
+    struct DnsTxtDataW {
+        string_count: u32,
+        string_array: [*const u16; 1],
+    }
+
+    #[repr(C)]
+    struct DnsRecordW {
+        next: *mut DnsRecordW,
+        name: *mut u16,
+        record_type: u16,
+        data_length: u16,
+        flags: u32,
+        ttl: u32,
+        reserved: u32,
+        data: DnsTxtDataW,
+    }
+
+    #[link(name = "dnsapi")]
+    extern "system" {
+        fn DnsQuery_W(
+            psz_name: *const u16,
+            w_type: u16,
+            options: u32,
+            p_extra: *mut c_void,
+            pp_query_results: *mut *mut DnsRecordW,
+            p_reserved: *mut c_void,
+        ) -> i32;
+        fn DnsRecordListFree(p_record_list: *mut c_void, free_type: i32);
+    }
+
+    let mut name_utf16: Vec<u16> = qname.encode_utf16().collect();
+    name_utf16.push(0);
+
+    let mut result_ptr: *mut DnsRecordW = ptr::null_mut();
+    let status = unsafe {
+        DnsQuery_W(
+            name_utf16.as_ptr(),
+            DNS_TYPE_TEXT,
+            DNS_QUERY_STANDARD,
+            ptr::null_mut(),
+            &mut result_ptr,
+            ptr::null_mut(),
+        )
     };
-    for fallback in ["1.1.1.1:53", "8.8.8.8:53"] {
-        if let Ok(sa) = fallback.parse::<SocketAddr>() {
-            if !servers.contains(&sa) {
-                servers.push(sa);
+    if status != 0 {
+        return Err(format!("Windows DnsQuery_W failed with status {status}"));
+    }
+
+    let mut records = Vec::new();
+    unsafe {
+        let mut cur = result_ptr;
+        while !cur.is_null() {
+            let rec = &*cur;
+            if rec.record_type == DNS_TYPE_TEXT && rec.data.string_count > 0 {
+                let mut joined = String::new();
+                let str_ptrs = core::slice::from_raw_parts(
+                    rec.data.string_array.as_ptr(),
+                    rec.data.string_count as usize,
+                );
+                for &sptr in str_ptrs {
+                    if sptr.is_null() {
+                        continue;
+                    }
+                    let mut len = 0usize;
+                    while *sptr.add(len) != 0 {
+                        len += 1;
+                    }
+                    let slice = core::slice::from_raw_parts(sptr, len);
+                    joined.push_str(&String::from_utf16_lossy(slice));
+                }
+                if !joined.is_empty() {
+                    records.push(joined);
+                }
             }
+            cur = rec.next;
+        }
+        if !result_ptr.is_null() {
+            DnsRecordListFree(result_ptr as *mut c_void, DNS_FREE_RECORD_LIST);
         }
     }
-    servers
+
+    if records.is_empty() {
+        return Err("no TXT records returned by Windows DNS".to_string());
+    }
+    Ok(records)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -386,14 +481,32 @@ fn query_dns_txt_tcp(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn query_dns_txt(domain_or_qname: &str, timeout: Duration) -> Result<Vec<String>, String> {
+pub fn query_dns_txt_with_resolvers(
+    domain_or_qname: &str,
+    custom_resolvers: &[SocketAddr],
+    timeout: Duration,
+) -> Result<Vec<String>, String> {
     let qname = txt_lookup_qname(domain_or_qname);
     if qname.is_empty() {
         return Err("empty domain for DNS TXT lookup".to_string());
     }
+
+    #[cfg(windows)]
+    if custom_resolvers.is_empty() {
+        return query_dns_txt_windows(&qname);
+    }
+
+    let nameservers = if !custom_resolvers.is_empty() {
+        custom_resolvers.to_vec()
+    } else {
+        system_nameservers()
+    };
+    if nameservers.is_empty() {
+        return Err("no OS or configured DNS nameservers available".to_string());
+    }
+
     let tx_id: u16 = rand::random();
     let query_pkt = build_dns_txt_query(&qname, tx_id)?;
-    let nameservers = system_nameservers();
     let mut last_err = String::from("no DNS nameservers available");
 
     for ns in nameservers {
@@ -432,21 +545,53 @@ pub fn query_dns_txt(domain_or_qname: &str, timeout: Duration) -> Result<Vec<Str
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub fn query_dns_txt(domain_or_qname: &str, timeout: Duration) -> Result<Vec<String>, String> {
+    query_dns_txt_with_resolvers(domain_or_qname, &[], timeout)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn dns_cache() -> &'static Mutex<HashMap<String, SwarmDiscovery>> {
     static CACHE: OnceLock<Mutex<HashMap<String, SwarmDiscovery>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Resolves a list of configured coordinator server entries (which may mix explicit `https://...`
-/// URLs and DNS discovery domains such as `"sshcast.net"` resolved via `_sshcast.sshcast.net` TXT records)
-/// into concrete coordinator endpoint URLs and an optional discovered operator URL.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn resolve_swarm_discovery(entries: &[String]) -> SwarmDiscovery {
+fn parse_custom_dns_servers(custom_dns_servers: &[String]) -> Vec<SocketAddr> {
+    let mut out = Vec::new();
+    for raw in custom_dns_servers {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(sa) = trimmed.parse::<SocketAddr>() {
+            if !out.contains(&sa) {
+                out.push(sa);
+            }
+        } else if let Ok(ip) = trimmed.parse::<IpAddr>() {
+            let sa = SocketAddr::new(ip, 53);
+            if !out.contains(&sa) {
+                out.push(sa);
+            }
+        }
+    }
+    out
+}
+
+/// Resolves a list of configured coordinator server entries using OS DNS by default,
+/// or explicitly configured `custom_dns_servers` if non-empty (no silent third-party DNS fallback).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_swarm_discovery_with_dns(
+    entries: &[String],
+    custom_dns_servers: &[String],
+) -> SwarmDiscovery {
+    let resolvers = parse_custom_dns_servers(custom_dns_servers);
     let mut out = SwarmDiscovery::default();
     for entry in entries {
         if let Some(domain) = is_dns_discovery_entry(entry) {
             let qname = txt_lookup_qname(&domain);
-            if let Ok(txt_records) = query_dns_txt(&qname, Duration::from_millis(1500)) {
+            if let Ok(txt_records) =
+                query_dns_txt_with_resolvers(&qname, &resolvers, Duration::from_millis(1500))
+            {
                 let parsed = parse_txt_swarm_records(&txt_records);
                 if !parsed.servers.is_empty() || parsed.operator_url.is_some() {
                     if let Ok(mut guard) = dns_cache().lock() {
@@ -485,6 +630,14 @@ pub fn resolve_swarm_discovery(entries: &[String]) -> SwarmDiscovery {
         }
     }
     out
+}
+
+/// Resolves a list of configured coordinator server entries (which may mix explicit `https://...`
+/// URLs and DNS discovery domains such as `"sshcast.net"` resolved via `_sshcast.sshcast.net` TXT records)
+/// into concrete coordinator endpoint URLs and an optional discovered operator URL.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_swarm_discovery(entries: &[String]) -> SwarmDiscovery {
+    resolve_swarm_discovery_with_dns(entries, &[])
 }
 
 /// Resolves a list of configured coordinator server entries (which may mix explicit `https://...`

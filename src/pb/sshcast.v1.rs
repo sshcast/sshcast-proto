@@ -49,6 +49,37 @@ pub struct NodeGrant {
     /// Optional operator-signed certificate authorizing user_pubkey
     #[prost(message, optional, tag = "9")]
     pub user_cert: ::core::option::Option<UserCert>,
+    /// 1282-byte v3 Hybrid ECDH P-384 + ML-KEM-768 user E2EE public key
+    #[prost(bytes = "vec", tag = "10")]
+    pub user_enc_pubkey: ::prost::alloc::vec::Vec<u8>,
+}
+/// End-to-end encrypted AEAD envelope (version 3).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct EncryptedEnvelope {
+    #[prost(uint32, tag = "1")]
+    pub version: u32,
+    #[prost(bytes = "vec", tag = "2")]
+    pub kem_encapsulation: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bytes = "vec", tag = "3")]
+    pub nonce: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bytes = "vec", tag = "4")]
+    pub ciphertext: ::prost::alloc::vec::Vec<u8>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PublicKeyListPayload {
+    #[prost(message, repeated, tag = "1")]
+    pub keys: ::prost::alloc::vec::Vec<PublicKey>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct WorkstationEncryptedKeys {
+    #[prost(string, tag = "1")]
+    pub node_id: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "2")]
+    pub encrypted_keys: ::core::option::Option<EncryptedEnvelope>,
+    #[prost(bytes = "vec", repeated, tag = "3")]
+    pub key_tags: ::prost::alloc::vec::Vec<::prost::alloc::vec::Vec<u8>>,
+    #[prost(uint64, tag = "4")]
+    pub updated_at_unix_ms: u64,
 }
 /// Attached to RPC calls to prove possession of node_privkey.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -135,6 +166,23 @@ pub struct GetIdentitiesRequest {
 pub struct GetIdentitiesResponse {
     #[prost(message, repeated, tag = "1")]
     pub keys: ::prost::alloc::vec::Vec<PublicKey>,
+    #[prost(message, repeated, tag = "2")]
+    pub encrypted_key_sets: ::prost::alloc::vec::Vec<WorkstationEncryptedKeys>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SignRequestPayload {
+    #[prost(bytes = "vec", tag = "1")]
+    pub key_blob: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "3")]
+    pub flags: u32,
+    #[prost(message, optional, tag = "4")]
+    pub process_context: ::core::option::Option<ProcessContext>,
+    #[prost(message, optional, tag = "5")]
+    pub ssh_auth_context: ::core::option::Option<SshAuthContext>,
+    #[prost(bytes = "vec", tag = "6")]
+    pub relay_reply_kem_pubkey: ::prost::alloc::vec::Vec<u8>,
 }
 /// 2. Relay -> Server -> Client: Request cryptographic signature
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -158,12 +206,29 @@ pub struct SignRequest {
     /// Verified end-to-end by sshcast-client
     #[prost(message, optional, tag = "8")]
     pub relay_grant: ::core::option::Option<NodeGrant>,
-    /// Ed25519 signature by relay's node_privkey over fields 1..8
+    /// Signature by relay's node_privkey
     #[prost(bytes = "vec", tag = "9")]
     pub relay_signature: ::prost::alloc::vec::Vec<u8>,
     /// RPC caller authentication verified by sshcast-server
     #[prost(message, optional, tag = "10")]
     pub auth: ::core::option::Option<NodeAuth>,
+    /// Blinded 32-byte HMAC routing tag for v3 E2EE
+    #[prost(bytes = "vec", tag = "11")]
+    pub key_tag: ::prost::alloc::vec::Vec<u8>,
+    /// Encrypted SignRequestPayload for v3 E2EE
+    #[prost(message, optional, tag = "12")]
+    pub encrypted_payload: ::core::option::Option<EncryptedEnvelope>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SignResponsePayload {
+    #[prost(bool, tag = "1")]
+    pub approved: bool,
+    #[prost(bytes = "vec", tag = "2")]
+    pub signature_blob: ::prost::alloc::vec::Vec<u8>,
+    #[prost(string, tag = "3")]
+    pub error_message: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub handled_by_node_id: ::prost::alloc::string::String,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SignResponse {
@@ -178,6 +243,12 @@ pub struct SignResponse {
     pub error_message: ::prost::alloc::string::String,
     #[prost(string, tag = "5")]
     pub handled_by_node_id: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "6")]
+    pub encrypted_payload: ::core::option::Option<EncryptedEnvelope>,
+    #[prost(message, optional, tag = "7")]
+    pub client_grant: ::core::option::Option<NodeGrant>,
+    #[prost(bytes = "vec", tag = "8")]
+    pub client_signature: ::prost::alloc::vec::Vec<u8>,
 }
 /// 3. Bidirectional Stream: Client <-> Server
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -189,9 +260,15 @@ pub struct WorkstationStatus {
     /// "macos", "windows", "linux"
     #[prost(string, tag = "3")]
     pub os: ::prost::alloc::string::String,
-    /// Filtered local public keys
+    /// Filtered local public keys (empty in v3 E2EE)
     #[prost(message, repeated, tag = "4")]
     pub keys: ::prost::alloc::vec::Vec<PublicKey>,
+    #[prost(bytes = "vec", repeated, tag = "5")]
+    pub key_tags: ::prost::alloc::vec::Vec<::prost::alloc::vec::Vec<u8>>,
+    #[prost(message, optional, tag = "6")]
+    pub encrypted_keys: ::core::option::Option<EncryptedEnvelope>,
+    #[prost(uint64, tag = "7")]
+    pub keys_updated_at_unix_ms: u64,
 }
 /// Immediate automated receipt sent by sshcast-client within <1.5s of receiving SignRequest
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -217,6 +294,13 @@ pub struct ZellijSessionInfo {
     pub exited: bool,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RelayZellijStatusPayload {
+    #[prost(bool, tag = "1")]
+    pub zellij_enabled: bool,
+    #[prost(message, repeated, tag = "2")]
+    pub sessions: ::prost::alloc::vec::Vec<ZellijSessionInfo>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct RelayZellijStatus {
     #[prost(string, tag = "1")]
     pub node_id: ::prost::alloc::string::String,
@@ -226,6 +310,12 @@ pub struct RelayZellijStatus {
     pub sessions: ::prost::alloc::vec::Vec<ZellijSessionInfo>,
     #[prost(uint64, tag = "4")]
     pub updated_at_unix_ms: u64,
+    #[prost(message, optional, tag = "5")]
+    pub encrypted_status: ::core::option::Option<EncryptedEnvelope>,
+    #[prost(message, optional, tag = "6")]
+    pub relay_grant: ::core::option::Option<NodeGrant>,
+    #[prost(bytes = "vec", tag = "7")]
+    pub relay_signature: ::prost::alloc::vec::Vec<u8>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ZellijHostList {
@@ -250,6 +340,8 @@ pub struct ZellijTunnelFrame {
     pub sender_grant: ::core::option::Option<NodeGrant>,
     #[prost(bytes = "vec", tag = "8")]
     pub sender_signature: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint64, tag = "9")]
+    pub seq: u64,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct RelayStreamMessage {
@@ -342,6 +434,7 @@ pub enum ZellijFrameType {
     Close = 3,
     P2pOffer = 4,
     P2pAnswer = 5,
+    OpenAck = 6,
 }
 impl ZellijFrameType {
     pub fn as_str_name(&self) -> &'static str {
@@ -352,6 +445,7 @@ impl ZellijFrameType {
             Self::Close => "ZELLIJ_FRAME_TYPE_CLOSE",
             Self::P2pOffer => "ZELLIJ_FRAME_TYPE_P2P_OFFER",
             Self::P2pAnswer => "ZELLIJ_FRAME_TYPE_P2P_ANSWER",
+            Self::OpenAck => "ZELLIJ_FRAME_TYPE_OPEN_ACK",
         }
     }
     pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
@@ -362,6 +456,7 @@ impl ZellijFrameType {
             "ZELLIJ_FRAME_TYPE_CLOSE" => Some(Self::Close),
             "ZELLIJ_FRAME_TYPE_P2P_OFFER" => Some(Self::P2pOffer),
             "ZELLIJ_FRAME_TYPE_P2P_ANSWER" => Some(Self::P2pAnswer),
+            "ZELLIJ_FRAME_TYPE_OPEN_ACK" => Some(Self::OpenAck),
             _ => None,
         }
     }

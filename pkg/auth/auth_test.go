@@ -277,3 +277,106 @@ func TestV2HybridSignVerifyAndTokens(t *testing.T) {
 	}
 	t.Logf("GO_V2_SIG_MLDSA_HEX=%x", sreq.RelaySignature[1+V2P384SigSize:1+V2P384SigSize+64])
 }
+
+func TestV3E2EEGrantSignRequestResponseAndZellijStatus(t *testing.T) {
+	userPub, userPriv := deterministicHybridKeypair(0x11)
+	relayPub, relayPriv := deterministicHybridKeypair(0x22)
+	clientPub, clientPriv := deterministicHybridKeypair(0x33)
+
+	userEncPub := make([]byte, HybridKemPubkeySize)
+	userEncPub[0] = KemAlgHybridV3
+	userEncPub[1] = 0x04
+
+	relayGrant := &sshcastv1.NodeGrant{
+		UserId:           DeriveUserID(userPub),
+		UserPubkey:       userPub,
+		NodeId:           "relay-v3.local",
+		Role:             sshcastv1.NodeRole_NODE_ROLE_RELAY,
+		NodePubkey:       relayPub,
+		IssuedAtUnixSec:  1700000000,
+		ExpiresAtUnixSec: 1800000000,
+		UserEncPubkey:    userEncPub,
+	}
+	if err := SignNodeGrant(relayGrant, userPriv); err != nil {
+		t.Fatalf("SignNodeGrant v3 relay failed: %v", err)
+	}
+	if err := VerifyNodeGrant(relayGrant, 1750000000); err != nil {
+		t.Fatalf("VerifyNodeGrant v3 relay failed: %v", err)
+	}
+
+	clientGrant := &sshcastv1.NodeGrant{
+		UserId:           DeriveUserID(userPub),
+		UserPubkey:       userPub,
+		NodeId:           "client-v3.local",
+		Role:             sshcastv1.NodeRole_NODE_ROLE_CLIENT,
+		NodePubkey:       clientPub,
+		IssuedAtUnixSec:  1700000000,
+		ExpiresAtUnixSec: 1800000000,
+		UserEncPubkey:    userEncPub,
+	}
+	if err := SignNodeGrant(clientGrant, userPriv); err != nil {
+		t.Fatalf("SignNodeGrant v3 client failed: %v", err)
+	}
+
+	encap := make([]byte, HybridKemEncapSize)
+	encap[0] = KemAlgHybridV3
+	env := &sshcastv1.EncryptedEnvelope{
+		Version:          E2EEVersionV3,
+		KemEncapsulation: encap,
+		Nonce:            bytes.Repeat([]byte{0x07}, AEADNonceSize),
+		Ciphertext:       bytes.Repeat([]byte{0x09}, AEADTagSize+12),
+	}
+
+	req := &sshcastv1.SignRequest{
+		RequestId:        "req-v3-1",
+		TimestampUnixMs:  1750000000000,
+		RelayGrant:       relayGrant,
+		KeyTag:           bytes.Repeat([]byte{0xaa}, KeyTagSize),
+		EncryptedPayload: env,
+	}
+	if err := SignSignRequest(req, relayPriv); err != nil {
+		t.Fatalf("SignSignRequest v3 failed: %v", err)
+	}
+	if err := VerifySignRequestE2EE(req, 1750000000); err != nil {
+		t.Fatalf("VerifySignRequestE2EE failed: %v", err)
+	}
+	// Reject plaintext leak
+	req.Data = []byte("plaintext")
+	if err := VerifySignRequestE2EE(req, 1750000000); err != ErrPlaintextProhibited {
+		t.Fatalf("expected ErrPlaintextProhibited, got %v", err)
+	}
+
+	resp := &sshcastv1.SignResponse{
+		RequestId:        "req-v3-1",
+		EncryptedPayload: env,
+		ClientGrant:      clientGrant,
+	}
+	if err := SignSignResponse(resp, clientPriv); err != nil {
+		t.Fatalf("SignSignResponse v3 failed: %v", err)
+	}
+	if err := VerifySignResponse(resp, 1750000000); err != nil {
+		t.Fatalf("VerifySignResponse failed: %v", err)
+	}
+
+	zs := &sshcastv1.RelayZellijStatus{
+		NodeId:          "relay-v3.local",
+		UpdatedAtUnixMs: 1750000000000,
+		EncryptedStatus: env,
+		RelayGrant:      relayGrant,
+	}
+	if err := SignRelayZellijStatus(zs, relayPriv); err != nil {
+		t.Fatalf("SignRelayZellijStatus failed: %v", err)
+	}
+	if err := VerifyRelayZellijStatus(zs, 1750000000); err != nil {
+		t.Fatalf("VerifyRelayZellijStatus failed: %v", err)
+	}
+
+	delMsg := CanonicalDeleteAccountBytes(userPub, 1750000000000, bytes.Repeat([]byte{0x55}, 16))
+	delSig, err := userPriv.SignMessage(delMsg)
+	if err != nil {
+		t.Fatalf("sign delete account failed: %v", err)
+	}
+	if err := VerifySignatureBytes(userPub, delMsg, delSig); err != nil {
+		t.Fatalf("verify delete account failed: %v", err)
+	}
+}

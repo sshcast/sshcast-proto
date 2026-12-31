@@ -79,6 +79,7 @@ const (
 	ZellijFrameType_ZELLIJ_FRAME_TYPE_CLOSE       ZellijFrameType = 3
 	ZellijFrameType_ZELLIJ_FRAME_TYPE_P2P_OFFER   ZellijFrameType = 4
 	ZellijFrameType_ZELLIJ_FRAME_TYPE_P2P_ANSWER  ZellijFrameType = 5
+	ZellijFrameType_ZELLIJ_FRAME_TYPE_OPEN_ACK    ZellijFrameType = 6
 )
 
 // Enum value maps for ZellijFrameType.
@@ -90,6 +91,7 @@ var (
 		3: "ZELLIJ_FRAME_TYPE_CLOSE",
 		4: "ZELLIJ_FRAME_TYPE_P2P_OFFER",
 		5: "ZELLIJ_FRAME_TYPE_P2P_ANSWER",
+		6: "ZELLIJ_FRAME_TYPE_OPEN_ACK",
 	}
 	ZellijFrameType_value = map[string]int32{
 		"ZELLIJ_FRAME_TYPE_UNSPECIFIED": 0,
@@ -98,6 +100,7 @@ var (
 		"ZELLIJ_FRAME_TYPE_CLOSE":       3,
 		"ZELLIJ_FRAME_TYPE_P2P_OFFER":   4,
 		"ZELLIJ_FRAME_TYPE_P2P_ANSWER":  5,
+		"ZELLIJ_FRAME_TYPE_OPEN_ACK":    6,
 	}
 )
 
@@ -128,24 +131,111 @@ func (ZellijFrameType) EnumDescriptor() ([]byte, []int) {
 	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{1}
 }
 
+// Signed by the Swarm Operator's Ed25519 private key to authorize a User's Root public key.
+type UserCert struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	UserId            string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`                         // Derived from or paired with user_pubkey
+	UserPubkey        []byte                 `protobuf:"bytes,2,opt,name=user_pubkey,json=userPubkey,proto3" json:"user_pubkey,omitempty"`             // 32-byte Ed25519 user root public key
+	OperatorPubkey    []byte                 `protobuf:"bytes,3,opt,name=operator_pubkey,json=operatorPubkey,proto3" json:"operator_pubkey,omitempty"` // 32-byte Ed25519 operator public key
+	IssuedAtUnixSec   uint64                 `protobuf:"varint,4,opt,name=issued_at_unix_sec,json=issuedAtUnixSec,proto3" json:"issued_at_unix_sec,omitempty"`
+	ExpiresAtUnixSec  uint64                 `protobuf:"varint,5,opt,name=expires_at_unix_sec,json=expiresAtUnixSec,proto3" json:"expires_at_unix_sec,omitempty"` // 0 = no expiration
+	OperatorSignature []byte                 `protobuf:"bytes,6,opt,name=operator_signature,json=operatorSignature,proto3" json:"operator_signature,omitempty"`   // 64-byte Ed25519 signature by operator_privkey
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *UserCert) Reset() {
+	*x = UserCert{}
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UserCert) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UserCert) ProtoMessage() {}
+
+func (x *UserCert) ProtoReflect() protoreflect.Message {
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UserCert.ProtoReflect.Descriptor instead.
+func (*UserCert) Descriptor() ([]byte, []int) {
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *UserCert) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *UserCert) GetUserPubkey() []byte {
+	if x != nil {
+		return x.UserPubkey
+	}
+	return nil
+}
+
+func (x *UserCert) GetOperatorPubkey() []byte {
+	if x != nil {
+		return x.OperatorPubkey
+	}
+	return nil
+}
+
+func (x *UserCert) GetIssuedAtUnixSec() uint64 {
+	if x != nil {
+		return x.IssuedAtUnixSec
+	}
+	return 0
+}
+
+func (x *UserCert) GetExpiresAtUnixSec() uint64 {
+	if x != nil {
+		return x.ExpiresAtUnixSec
+	}
+	return 0
+}
+
+func (x *UserCert) GetOperatorSignature() []byte {
+	if x != nil {
+		return x.OperatorSignature
+	}
+	return nil
+}
+
+// Signed by the User's Root Ed25519 private key.
 type NodeGrant struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
-	UserId           string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
-	UserPubkey       []byte                 `protobuf:"bytes,2,opt,name=user_pubkey,json=userPubkey,proto3" json:"user_pubkey,omitempty"`
-	NodeId           string                 `protobuf:"bytes,3,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
-	Role             NodeRole               `protobuf:"varint,4,opt,name=role,proto3,enum=sshcast.v1.NodeRole" json:"role,omitempty"`
-	NodePubkey       []byte                 `protobuf:"bytes,5,opt,name=node_pubkey,json=nodePubkey,proto3" json:"node_pubkey,omitempty"`
+	UserId           string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`             // Derived from or paired with user_pubkey
+	UserPubkey       []byte                 `protobuf:"bytes,2,opt,name=user_pubkey,json=userPubkey,proto3" json:"user_pubkey,omitempty"` // 32-byte Ed25519 user root public key
+	NodeId           string                 `protobuf:"bytes,3,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`             // e.g. "server-x.infra.local" or "macbook-pro"
+	Role             NodeRole               `protobuf:"varint,4,opt,name=role,proto3,enum=sshcast.v1.NodeRole" json:"role,omitempty"`     // RELAY or CLIENT
+	NodePubkey       []byte                 `protobuf:"bytes,5,opt,name=node_pubkey,json=nodePubkey,proto3" json:"node_pubkey,omitempty"` // 32-byte Ed25519 node public key
 	IssuedAtUnixSec  uint64                 `protobuf:"varint,6,opt,name=issued_at_unix_sec,json=issuedAtUnixSec,proto3" json:"issued_at_unix_sec,omitempty"`
-	ExpiresAtUnixSec uint64                 `protobuf:"varint,7,opt,name=expires_at_unix_sec,json=expiresAtUnixSec,proto3" json:"expires_at_unix_sec,omitempty"`
-	UserSignature    []byte                 `protobuf:"bytes,8,opt,name=user_signature,json=userSignature,proto3" json:"user_signature,omitempty"`
-	UserCert         *UserCert              `protobuf:"bytes,9,opt,name=user_cert,json=userCert,proto3" json:"user_cert,omitempty"`
+	ExpiresAtUnixSec uint64                 `protobuf:"varint,7,opt,name=expires_at_unix_sec,json=expiresAtUnixSec,proto3" json:"expires_at_unix_sec,omitempty"` // 0 = no expiration
+	UserSignature    []byte                 `protobuf:"bytes,8,opt,name=user_signature,json=userSignature,proto3" json:"user_signature,omitempty"`               // 64-byte Ed25519 or 3406-byte v2 hybrid signature by user_privkey
+	UserCert         *UserCert              `protobuf:"bytes,9,opt,name=user_cert,json=userCert,proto3" json:"user_cert,omitempty"`                              // Optional operator-signed certificate authorizing user_pubkey
+	UserEncPubkey    []byte                 `protobuf:"bytes,10,opt,name=user_enc_pubkey,json=userEncPubkey,proto3" json:"user_enc_pubkey,omitempty"`            // 1282-byte v3 Hybrid ECDH P-384 + ML-KEM-768 user E2EE public key
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
 
 func (x *NodeGrant) Reset() {
 	*x = NodeGrant{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[0]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -157,7 +247,7 @@ func (x *NodeGrant) String() string {
 func (*NodeGrant) ProtoMessage() {}
 
 func (x *NodeGrant) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[0]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -170,7 +260,7 @@ func (x *NodeGrant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeGrant.ProtoReflect.Descriptor instead.
 func (*NodeGrant) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{0}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *NodeGrant) GetUserId() string {
@@ -236,33 +326,39 @@ func (x *NodeGrant) GetUserCert() *UserCert {
 	return nil
 }
 
-type UserCert struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	UserId            string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
-	UserPubkey        []byte                 `protobuf:"bytes,2,opt,name=user_pubkey,json=userPubkey,proto3" json:"user_pubkey,omitempty"`
-	OperatorPubkey    []byte                 `protobuf:"bytes,3,opt,name=operator_pubkey,json=operatorPubkey,proto3" json:"operator_pubkey,omitempty"`
-	IssuedAtUnixSec   uint64                 `protobuf:"varint,4,opt,name=issued_at_unix_sec,json=issuedAtUnixSec,proto3" json:"issued_at_unix_sec,omitempty"`
-	ExpiresAtUnixSec  uint64                 `protobuf:"varint,5,opt,name=expires_at_unix_sec,json=expiresAtUnixSec,proto3" json:"expires_at_unix_sec,omitempty"`
-	OperatorSignature []byte                 `protobuf:"bytes,6,opt,name=operator_signature,json=operatorSignature,proto3" json:"operator_signature,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+func (x *NodeGrant) GetUserEncPubkey() []byte {
+	if x != nil {
+		return x.UserEncPubkey
+	}
+	return nil
 }
 
-func (x *UserCert) Reset() {
-	*x = UserCert{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[21]
+// End-to-end encrypted AEAD envelope (version 3: ChaCha20-Poly1305, optional Hybrid P-384 + ML-KEM-768 encapsulation).
+type EncryptedEnvelope struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Version          uint32                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`                                          // Protocol E2EE version (3)
+	KemEncapsulation []byte                 `protobuf:"bytes,2,opt,name=kem_encapsulation,json=kemEncapsulation,proto3" json:"kem_encapsulation,omitempty"` // 1186-byte [0x02 || P384_SEC1(97) || MLKEM768_CT(1088)] when KEM-sealed; empty for symmetric
+	Nonce            []byte                 `protobuf:"bytes,3,opt,name=nonce,proto3" json:"nonce,omitempty"`                                               // 12-byte ChaCha20-Poly1305 nonce
+	Ciphertext       []byte                 `protobuf:"bytes,4,opt,name=ciphertext,proto3" json:"ciphertext,omitempty"`                                     // Ciphertext + 16-byte Poly1305 authentication tag
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *EncryptedEnvelope) Reset() {
+	*x = EncryptedEnvelope{}
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *UserCert) String() string {
+func (x *EncryptedEnvelope) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*UserCert) ProtoMessage() {}
+func (*EncryptedEnvelope) ProtoMessage() {}
 
-func (x *UserCert) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[21]
+func (x *EncryptedEnvelope) ProtoReflect() protoreflect.Message {
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -273,66 +369,165 @@ func (x *UserCert) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use UserCert.ProtoReflect.Descriptor instead.
-func (*UserCert) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{21}
+// Deprecated: Use EncryptedEnvelope.ProtoReflect.Descriptor instead.
+func (*EncryptedEnvelope) Descriptor() ([]byte, []int) {
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{2}
 }
 
-func (x *UserCert) GetUserId() string {
+func (x *EncryptedEnvelope) GetVersion() uint32 {
 	if x != nil {
-		return x.UserId
+		return x.Version
+	}
+	return 0
+}
+
+func (x *EncryptedEnvelope) GetKemEncapsulation() []byte {
+	if x != nil {
+		return x.KemEncapsulation
+	}
+	return nil
+}
+
+func (x *EncryptedEnvelope) GetNonce() []byte {
+	if x != nil {
+		return x.Nonce
+	}
+	return nil
+}
+
+func (x *EncryptedEnvelope) GetCiphertext() []byte {
+	if x != nil {
+		return x.Ciphertext
+	}
+	return nil
+}
+
+type PublicKeyListPayload struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Keys          []*PublicKey           `protobuf:"bytes,1,rep,name=keys,proto3" json:"keys,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PublicKeyListPayload) Reset() {
+	*x = PublicKeyListPayload{}
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PublicKeyListPayload) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PublicKeyListPayload) ProtoMessage() {}
+
+func (x *PublicKeyListPayload) ProtoReflect() protoreflect.Message {
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PublicKeyListPayload.ProtoReflect.Descriptor instead.
+func (*PublicKeyListPayload) Descriptor() ([]byte, []int) {
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *PublicKeyListPayload) GetKeys() []*PublicKey {
+	if x != nil {
+		return x.Keys
+	}
+	return nil
+}
+
+type WorkstationEncryptedKeys struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	NodeId          string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	EncryptedKeys   *EncryptedEnvelope     `protobuf:"bytes,2,opt,name=encrypted_keys,json=encryptedKeys,proto3" json:"encrypted_keys,omitempty"`
+	KeyTags         [][]byte               `protobuf:"bytes,3,rep,name=key_tags,json=keyTags,proto3" json:"key_tags,omitempty"` // Blinded 32-byte HMAC routing tags
+	UpdatedAtUnixMs uint64                 `protobuf:"varint,4,opt,name=updated_at_unix_ms,json=updatedAtUnixMs,proto3" json:"updated_at_unix_ms,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *WorkstationEncryptedKeys) Reset() {
+	*x = WorkstationEncryptedKeys{}
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WorkstationEncryptedKeys) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WorkstationEncryptedKeys) ProtoMessage() {}
+
+func (x *WorkstationEncryptedKeys) ProtoReflect() protoreflect.Message {
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WorkstationEncryptedKeys.ProtoReflect.Descriptor instead.
+func (*WorkstationEncryptedKeys) Descriptor() ([]byte, []int) {
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *WorkstationEncryptedKeys) GetNodeId() string {
+	if x != nil {
+		return x.NodeId
 	}
 	return ""
 }
 
-func (x *UserCert) GetUserPubkey() []byte {
+func (x *WorkstationEncryptedKeys) GetEncryptedKeys() *EncryptedEnvelope {
 	if x != nil {
-		return x.UserPubkey
+		return x.EncryptedKeys
 	}
 	return nil
 }
 
-func (x *UserCert) GetOperatorPubkey() []byte {
+func (x *WorkstationEncryptedKeys) GetKeyTags() [][]byte {
 	if x != nil {
-		return x.OperatorPubkey
+		return x.KeyTags
 	}
 	return nil
 }
 
-func (x *UserCert) GetIssuedAtUnixSec() uint64 {
+func (x *WorkstationEncryptedKeys) GetUpdatedAtUnixMs() uint64 {
 	if x != nil {
-		return x.IssuedAtUnixSec
+		return x.UpdatedAtUnixMs
 	}
 	return 0
 }
 
-func (x *UserCert) GetExpiresAtUnixSec() uint64 {
-	if x != nil {
-		return x.ExpiresAtUnixSec
-	}
-	return 0
-}
-
-func (x *UserCert) GetOperatorSignature() []byte {
-	if x != nil {
-		return x.OperatorSignature
-	}
-	return nil
-}
-
+// Attached to RPC calls to prove possession of node_privkey.
 type NodeAuth struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Grant           *NodeGrant             `protobuf:"bytes,1,opt,name=grant,proto3" json:"grant,omitempty"`
 	TimestampUnixMs uint64                 `protobuf:"varint,2,opt,name=timestamp_unix_ms,json=timestampUnixMs,proto3" json:"timestamp_unix_ms,omitempty"`
 	Nonce           []byte                 `protobuf:"bytes,3,opt,name=nonce,proto3" json:"nonce,omitempty"`
-	NodeSignature   []byte                 `protobuf:"bytes,4,opt,name=node_signature,json=nodeSignature,proto3" json:"node_signature,omitempty"`
+	NodeSignature   []byte                 `protobuf:"bytes,4,opt,name=node_signature,json=nodeSignature,proto3" json:"node_signature,omitempty"` // Signs canonical ("sshcast-rpc-auth-v1" || grant.user_signature || timestamp || nonce)
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
 
 func (x *NodeAuth) Reset() {
 	*x = NodeAuth{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[1]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -344,7 +539,7 @@ func (x *NodeAuth) String() string {
 func (*NodeAuth) ProtoMessage() {}
 
 func (x *NodeAuth) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[1]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -357,7 +552,7 @@ func (x *NodeAuth) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeAuth.ProtoReflect.Descriptor instead.
 func (*NodeAuth) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{1}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *NodeAuth) GetGrant() *NodeGrant {
@@ -393,14 +588,14 @@ type PublicKey struct {
 	KeyBlob           []byte                 `protobuf:"bytes,1,opt,name=key_blob,json=keyBlob,proto3" json:"key_blob,omitempty"`
 	Comment           string                 `protobuf:"bytes,2,opt,name=comment,proto3" json:"comment,omitempty"`
 	FingerprintSha256 string                 `protobuf:"bytes,3,opt,name=fingerprint_sha256,json=fingerprintSha256,proto3" json:"fingerprint_sha256,omitempty"`
-	KeyType           string                 `protobuf:"bytes,4,opt,name=key_type,json=keyType,proto3" json:"key_type,omitempty"`
+	KeyType           string                 `protobuf:"bytes,4,opt,name=key_type,json=keyType,proto3" json:"key_type,omitempty"` // e.g. "ssh-ed25519"
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
 
 func (x *PublicKey) Reset() {
 	*x = PublicKey{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[2]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -412,7 +607,7 @@ func (x *PublicKey) String() string {
 func (*PublicKey) ProtoMessage() {}
 
 func (x *PublicKey) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[2]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -425,7 +620,7 @@ func (x *PublicKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublicKey.ProtoReflect.Descriptor instead.
 func (*PublicKey) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{2}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *PublicKey) GetKeyBlob() []byte {
@@ -459,15 +654,15 @@ func (x *PublicKey) GetKeyType() string {
 type ProcessAncestor struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Pid           uint32                 `protobuf:"varint,1,opt,name=pid,proto3" json:"pid,omitempty"`
-	Comm          string                 `protobuf:"bytes,2,opt,name=comm,proto3" json:"comm,omitempty"`
-	Cmdline       string                 `protobuf:"bytes,3,opt,name=cmdline,proto3" json:"cmdline,omitempty"`
+	Comm          string                 `protobuf:"bytes,2,opt,name=comm,proto3" json:"comm,omitempty"`       // e.g. "scp", "zsh", "zellij"
+	Cmdline       string                 `protobuf:"bytes,3,opt,name=cmdline,proto3" json:"cmdline,omitempty"` // e.g. "scp pkg.rpm server-y:/tmp"
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ProcessAncestor) Reset() {
 	*x = ProcessAncestor{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[3]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -479,7 +674,7 @@ func (x *ProcessAncestor) String() string {
 func (*ProcessAncestor) ProtoMessage() {}
 
 func (x *ProcessAncestor) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[3]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -492,7 +687,7 @@ func (x *ProcessAncestor) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessAncestor.ProtoReflect.Descriptor instead.
 func (*ProcessAncestor) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{3}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ProcessAncestor) GetPid() uint32 {
@@ -518,20 +713,20 @@ func (x *ProcessAncestor) GetCmdline() string {
 
 type ProcessContext struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Hostname      string                 `protobuf:"bytes,1,opt,name=hostname,proto3" json:"hostname,omitempty"`
+	Hostname      string                 `protobuf:"bytes,1,opt,name=hostname,proto3" json:"hostname,omitempty"` // Must match NodeGrant.node_id
 	Uid           uint32                 `protobuf:"varint,2,opt,name=uid,proto3" json:"uid,omitempty"`
 	Pid           uint32                 `protobuf:"varint,3,opt,name=pid,proto3" json:"pid,omitempty"`
-	Comm          string                 `protobuf:"bytes,4,opt,name=comm,proto3" json:"comm,omitempty"`
-	Cmdline       string                 `protobuf:"bytes,5,opt,name=cmdline,proto3" json:"cmdline,omitempty"`
-	Cwd           string                 `protobuf:"bytes,6,opt,name=cwd,proto3" json:"cwd,omitempty"`
-	Ancestors     []*ProcessAncestor     `protobuf:"bytes,7,rep,name=ancestors,proto3" json:"ancestors,omitempty"`
+	Comm          string                 `protobuf:"bytes,4,opt,name=comm,proto3" json:"comm,omitempty"`           // Direct caller binary, e.g. "ssh"
+	Cmdline       string                 `protobuf:"bytes,5,opt,name=cmdline,proto3" json:"cmdline,omitempty"`     // Direct caller cmdline
+	Cwd           string                 `protobuf:"bytes,6,opt,name=cwd,proto3" json:"cwd,omitempty"`             // Working directory from /proc/<pid>/cwd
+	Ancestors     []*ProcessAncestor     `protobuf:"bytes,7,rep,name=ancestors,proto3" json:"ancestors,omitempty"` // Up to 6 parent levels
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ProcessContext) Reset() {
 	*x = ProcessContext{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[4]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -543,7 +738,7 @@ func (x *ProcessContext) String() string {
 func (*ProcessContext) ProtoMessage() {}
 
 func (x *ProcessContext) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[4]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -556,7 +751,7 @@ func (x *ProcessContext) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessContext.ProtoReflect.Descriptor instead.
 func (*ProcessContext) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{4}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ProcessContext) GetHostname() string {
@@ -608,12 +803,13 @@ func (x *ProcessContext) GetAncestors() []*ProcessAncestor {
 	return nil
 }
 
+// Extracted from RFC 4252 SSH_MSG_USERAUTH_REQUEST (packet type 50) if present.
 type SshAuthContext struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	IsUserauthRequest bool                   `protobuf:"varint,1,opt,name=is_userauth_request,json=isUserauthRequest,proto3" json:"is_userauth_request,omitempty"`
-	TargetUsername    string                 `protobuf:"bytes,2,opt,name=target_username,json=targetUsername,proto3" json:"target_username,omitempty"`
-	ServiceName       string                 `protobuf:"bytes,3,opt,name=service_name,json=serviceName,proto3" json:"service_name,omitempty"`
-	PubkeyAlgorithm   string                 `protobuf:"bytes,4,opt,name=pubkey_algorithm,json=pubkeyAlgorithm,proto3" json:"pubkey_algorithm,omitempty"`
+	TargetUsername    string                 `protobuf:"bytes,2,opt,name=target_username,json=targetUsername,proto3" json:"target_username,omitempty"`    // e.g. "pavel" or "root"
+	ServiceName       string                 `protobuf:"bytes,3,opt,name=service_name,json=serviceName,proto3" json:"service_name,omitempty"`             // e.g. "ssh-connection"
+	PubkeyAlgorithm   string                 `protobuf:"bytes,4,opt,name=pubkey_algorithm,json=pubkeyAlgorithm,proto3" json:"pubkey_algorithm,omitempty"` // e.g. "ssh-ed25519"
 	SessionId         []byte                 `protobuf:"bytes,5,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
@@ -621,7 +817,7 @@ type SshAuthContext struct {
 
 func (x *SshAuthContext) Reset() {
 	*x = SshAuthContext{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[5]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -633,7 +829,7 @@ func (x *SshAuthContext) String() string {
 func (*SshAuthContext) ProtoMessage() {}
 
 func (x *SshAuthContext) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[5]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -646,7 +842,7 @@ func (x *SshAuthContext) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SshAuthContext.ProtoReflect.Descriptor instead.
 func (*SshAuthContext) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{5}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *SshAuthContext) GetIsUserauthRequest() bool {
@@ -684,6 +880,7 @@ func (x *SshAuthContext) GetSessionId() []byte {
 	return nil
 }
 
+// 1. Relay -> Server: Fetch cached public keys for this user
 type GetIdentitiesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Auth          *NodeAuth              `protobuf:"bytes,1,opt,name=auth,proto3" json:"auth,omitempty"`
@@ -693,7 +890,7 @@ type GetIdentitiesRequest struct {
 
 func (x *GetIdentitiesRequest) Reset() {
 	*x = GetIdentitiesRequest{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[6]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -705,7 +902,7 @@ func (x *GetIdentitiesRequest) String() string {
 func (*GetIdentitiesRequest) ProtoMessage() {}
 
 func (x *GetIdentitiesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[6]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -718,7 +915,7 @@ func (x *GetIdentitiesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetIdentitiesRequest.ProtoReflect.Descriptor instead.
 func (*GetIdentitiesRequest) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{6}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *GetIdentitiesRequest) GetAuth() *NodeAuth {
@@ -729,15 +926,16 @@ func (x *GetIdentitiesRequest) GetAuth() *NodeAuth {
 }
 
 type GetIdentitiesResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Keys          []*PublicKey           `protobuf:"bytes,1,rep,name=keys,proto3" json:"keys,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state            protoimpl.MessageState      `protogen:"open.v1"`
+	Keys             []*PublicKey                `protobuf:"bytes,1,rep,name=keys,proto3" json:"keys,omitempty"`
+	EncryptedKeySets []*WorkstationEncryptedKeys `protobuf:"bytes,2,rep,name=encrypted_key_sets,json=encryptedKeySets,proto3" json:"encrypted_key_sets,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *GetIdentitiesResponse) Reset() {
 	*x = GetIdentitiesResponse{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[7]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -749,7 +947,7 @@ func (x *GetIdentitiesResponse) String() string {
 func (*GetIdentitiesResponse) ProtoMessage() {}
 
 func (x *GetIdentitiesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[7]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -762,7 +960,7 @@ func (x *GetIdentitiesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetIdentitiesResponse.ProtoReflect.Descriptor instead.
 func (*GetIdentitiesResponse) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{7}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *GetIdentitiesResponse) GetKeys() []*PublicKey {
@@ -772,25 +970,119 @@ func (x *GetIdentitiesResponse) GetKeys() []*PublicKey {
 	return nil
 }
 
+func (x *GetIdentitiesResponse) GetEncryptedKeySets() []*WorkstationEncryptedKeys {
+	if x != nil {
+		return x.EncryptedKeySets
+	}
+	return nil
+}
+
+type SignRequestPayload struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	KeyBlob             []byte                 `protobuf:"bytes,1,opt,name=key_blob,json=keyBlob,proto3" json:"key_blob,omitempty"`
+	Data                []byte                 `protobuf:"bytes,2,opt,name=data,proto3" json:"data,omitempty"`    // Raw SSH challenge payload to sign
+	Flags               uint32                 `protobuf:"varint,3,opt,name=flags,proto3" json:"flags,omitempty"` // SSH_AGENT_RSA_SHA2_256 (2), SSH_AGENT_RSA_SHA2_512 (4)
+	ProcessContext      *ProcessContext        `protobuf:"bytes,4,opt,name=process_context,json=processContext,proto3" json:"process_context,omitempty"`
+	SshAuthContext      *SshAuthContext        `protobuf:"bytes,5,opt,name=ssh_auth_context,json=sshAuthContext,proto3" json:"ssh_auth_context,omitempty"`
+	RelayReplyKemPubkey []byte                 `protobuf:"bytes,6,opt,name=relay_reply_kem_pubkey,json=relayReplyKemPubkey,proto3" json:"relay_reply_kem_pubkey,omitempty"` // Ephemeral 1282-byte Hybrid KEM pubkey for encrypting SignResponse
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *SignRequestPayload) Reset() {
+	*x = SignRequestPayload{}
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignRequestPayload) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignRequestPayload) ProtoMessage() {}
+
+func (x *SignRequestPayload) ProtoReflect() protoreflect.Message {
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignRequestPayload.ProtoReflect.Descriptor instead.
+func (*SignRequestPayload) Descriptor() ([]byte, []int) {
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *SignRequestPayload) GetKeyBlob() []byte {
+	if x != nil {
+		return x.KeyBlob
+	}
+	return nil
+}
+
+func (x *SignRequestPayload) GetData() []byte {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
+func (x *SignRequestPayload) GetFlags() uint32 {
+	if x != nil {
+		return x.Flags
+	}
+	return 0
+}
+
+func (x *SignRequestPayload) GetProcessContext() *ProcessContext {
+	if x != nil {
+		return x.ProcessContext
+	}
+	return nil
+}
+
+func (x *SignRequestPayload) GetSshAuthContext() *SshAuthContext {
+	if x != nil {
+		return x.SshAuthContext
+	}
+	return nil
+}
+
+func (x *SignRequestPayload) GetRelayReplyKemPubkey() []byte {
+	if x != nil {
+		return x.RelayReplyKemPubkey
+	}
+	return nil
+}
+
+// 2. Relay -> Server -> Client: Request cryptographic signature
 type SignRequest struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	RequestId       string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	TimestampUnixMs uint64                 `protobuf:"varint,2,opt,name=timestamp_unix_ms,json=timestampUnixMs,proto3" json:"timestamp_unix_ms,omitempty"`
-	KeyBlob         []byte                 `protobuf:"bytes,3,opt,name=key_blob,json=keyBlob,proto3" json:"key_blob,omitempty"`
-	Data            []byte                 `protobuf:"bytes,4,opt,name=data,proto3" json:"data,omitempty"`
-	Flags           uint32                 `protobuf:"varint,5,opt,name=flags,proto3" json:"flags,omitempty"`
-	ProcessContext  *ProcessContext        `protobuf:"bytes,6,opt,name=process_context,json=processContext,proto3" json:"process_context,omitempty"`
-	SshAuthContext  *SshAuthContext        `protobuf:"bytes,7,opt,name=ssh_auth_context,json=sshAuthContext,proto3" json:"ssh_auth_context,omitempty"`
-	RelayGrant      *NodeGrant             `protobuf:"bytes,8,opt,name=relay_grant,json=relayGrant,proto3" json:"relay_grant,omitempty"`
-	RelaySignature  []byte                 `protobuf:"bytes,9,opt,name=relay_signature,json=relaySignature,proto3" json:"relay_signature,omitempty"`
-	Auth            *NodeAuth              `protobuf:"bytes,10,opt,name=auth,proto3" json:"auth,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	RequestId        string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	TimestampUnixMs  uint64                 `protobuf:"varint,2,opt,name=timestamp_unix_ms,json=timestampUnixMs,proto3" json:"timestamp_unix_ms,omitempty"`
+	KeyBlob          []byte                 `protobuf:"bytes,3,opt,name=key_blob,json=keyBlob,proto3" json:"key_blob,omitempty"`
+	Data             []byte                 `protobuf:"bytes,4,opt,name=data,proto3" json:"data,omitempty"`    // Raw SSH challenge payload to sign
+	Flags            uint32                 `protobuf:"varint,5,opt,name=flags,proto3" json:"flags,omitempty"` // SSH_AGENT_RSA_SHA2_256 (2), SSH_AGENT_RSA_SHA2_512 (4)
+	ProcessContext   *ProcessContext        `protobuf:"bytes,6,opt,name=process_context,json=processContext,proto3" json:"process_context,omitempty"`
+	SshAuthContext   *SshAuthContext        `protobuf:"bytes,7,opt,name=ssh_auth_context,json=sshAuthContext,proto3" json:"ssh_auth_context,omitempty"`
+	RelayGrant       *NodeGrant             `protobuf:"bytes,8,opt,name=relay_grant,json=relayGrant,proto3" json:"relay_grant,omitempty"`                    // Verified end-to-end by sshcast-client
+	RelaySignature   []byte                 `protobuf:"bytes,9,opt,name=relay_signature,json=relaySignature,proto3" json:"relay_signature,omitempty"`        // Signature by relay's node_privkey
+	Auth             *NodeAuth              `protobuf:"bytes,10,opt,name=auth,proto3" json:"auth,omitempty"`                                                 // RPC caller authentication verified by sshcast-server
+	KeyTag           []byte                 `protobuf:"bytes,11,opt,name=key_tag,json=keyTag,proto3" json:"key_tag,omitempty"`                               // Blinded 32-byte HMAC routing tag for v3 E2EE
+	EncryptedPayload *EncryptedEnvelope     `protobuf:"bytes,12,opt,name=encrypted_payload,json=encryptedPayload,proto3" json:"encrypted_payload,omitempty"` // Encrypted SignRequestPayload for v3 E2EE
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *SignRequest) Reset() {
 	*x = SignRequest{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[8]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -802,7 +1094,7 @@ func (x *SignRequest) String() string {
 func (*SignRequest) ProtoMessage() {}
 
 func (x *SignRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[8]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -815,7 +1107,7 @@ func (x *SignRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignRequest.ProtoReflect.Descriptor instead.
 func (*SignRequest) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{8}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *SignRequest) GetRequestId() string {
@@ -888,20 +1180,105 @@ func (x *SignRequest) GetAuth() *NodeAuth {
 	return nil
 }
 
-type SignResponse struct {
+func (x *SignRequest) GetKeyTag() []byte {
+	if x != nil {
+		return x.KeyTag
+	}
+	return nil
+}
+
+func (x *SignRequest) GetEncryptedPayload() *EncryptedEnvelope {
+	if x != nil {
+		return x.EncryptedPayload
+	}
+	return nil
+}
+
+type SignResponsePayload struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
-	RequestId       string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	Approved        bool                   `protobuf:"varint,2,opt,name=approved,proto3" json:"approved,omitempty"`
-	SignatureBlob   []byte                 `protobuf:"bytes,3,opt,name=signature_blob,json=signatureBlob,proto3" json:"signature_blob,omitempty"`
-	ErrorMessage    string                 `protobuf:"bytes,4,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
-	HandledByNodeId string                 `protobuf:"bytes,5,opt,name=handled_by_node_id,json=handledByNodeId,proto3" json:"handled_by_node_id,omitempty"`
+	Approved        bool                   `protobuf:"varint,1,opt,name=approved,proto3" json:"approved,omitempty"`
+	SignatureBlob   []byte                 `protobuf:"bytes,2,opt,name=signature_blob,json=signatureBlob,proto3" json:"signature_blob,omitempty"` // Raw SSH wire format signature
+	ErrorMessage    string                 `protobuf:"bytes,3,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	HandledByNodeId string                 `protobuf:"bytes,4,opt,name=handled_by_node_id,json=handledByNodeId,proto3" json:"handled_by_node_id,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
 
+func (x *SignResponsePayload) Reset() {
+	*x = SignResponsePayload{}
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignResponsePayload) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignResponsePayload) ProtoMessage() {}
+
+func (x *SignResponsePayload) ProtoReflect() protoreflect.Message {
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignResponsePayload.ProtoReflect.Descriptor instead.
+func (*SignResponsePayload) Descriptor() ([]byte, []int) {
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *SignResponsePayload) GetApproved() bool {
+	if x != nil {
+		return x.Approved
+	}
+	return false
+}
+
+func (x *SignResponsePayload) GetSignatureBlob() []byte {
+	if x != nil {
+		return x.SignatureBlob
+	}
+	return nil
+}
+
+func (x *SignResponsePayload) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
+}
+
+func (x *SignResponsePayload) GetHandledByNodeId() string {
+	if x != nil {
+		return x.HandledByNodeId
+	}
+	return ""
+}
+
+type SignResponse struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	RequestId        string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Approved         bool                   `protobuf:"varint,2,opt,name=approved,proto3" json:"approved,omitempty"`
+	SignatureBlob    []byte                 `protobuf:"bytes,3,opt,name=signature_blob,json=signatureBlob,proto3" json:"signature_blob,omitempty"` // Raw SSH wire format signature
+	ErrorMessage     string                 `protobuf:"bytes,4,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	HandledByNodeId  string                 `protobuf:"bytes,5,opt,name=handled_by_node_id,json=handledByNodeId,proto3" json:"handled_by_node_id,omitempty"`
+	EncryptedPayload *EncryptedEnvelope     `protobuf:"bytes,6,opt,name=encrypted_payload,json=encryptedPayload,proto3" json:"encrypted_payload,omitempty"` // Encrypted SignResponsePayload for v3 E2EE
+	ClientGrant      *NodeGrant             `protobuf:"bytes,7,opt,name=client_grant,json=clientGrant,proto3" json:"client_grant,omitempty"`                // Verified end-to-end by sshcast-relay
+	ClientSignature  []byte                 `protobuf:"bytes,8,opt,name=client_signature,json=clientSignature,proto3" json:"client_signature,omitempty"`    // Signature by approving workstation's node_privkey
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
 func (x *SignResponse) Reset() {
 	*x = SignResponse{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[9]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -913,7 +1290,7 @@ func (x *SignResponse) String() string {
 func (*SignResponse) ProtoMessage() {}
 
 func (x *SignResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[9]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -926,7 +1303,7 @@ func (x *SignResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignResponse.ProtoReflect.Descriptor instead.
 func (*SignResponse) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{9}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *SignResponse) GetRequestId() string {
@@ -964,19 +1341,44 @@ func (x *SignResponse) GetHandledByNodeId() string {
 	return ""
 }
 
+func (x *SignResponse) GetEncryptedPayload() *EncryptedEnvelope {
+	if x != nil {
+		return x.EncryptedPayload
+	}
+	return nil
+}
+
+func (x *SignResponse) GetClientGrant() *NodeGrant {
+	if x != nil {
+		return x.ClientGrant
+	}
+	return nil
+}
+
+func (x *SignResponse) GetClientSignature() []byte {
+	if x != nil {
+		return x.ClientSignature
+	}
+	return nil
+}
+
+// 3. Bidirectional Stream: Client <-> Server
 type WorkstationStatus struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	LastInputEpochMs uint64                 `protobuf:"varint,1,opt,name=last_input_epoch_ms,json=lastInputEpochMs,proto3" json:"last_input_epoch_ms,omitempty"`
-	ForceActive      bool                   `protobuf:"varint,2,opt,name=force_active,json=forceActive,proto3" json:"force_active,omitempty"`
-	Os               string                 `protobuf:"bytes,3,opt,name=os,proto3" json:"os,omitempty"`
-	Keys             []*PublicKey           `protobuf:"bytes,4,rep,name=keys,proto3" json:"keys,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	LastInputEpochMs    uint64                 `protobuf:"varint,1,opt,name=last_input_epoch_ms,json=lastInputEpochMs,proto3" json:"last_input_epoch_ms,omitempty"`
+	ForceActive         bool                   `protobuf:"varint,2,opt,name=force_active,json=forceActive,proto3" json:"force_active,omitempty"`
+	Os                  string                 `protobuf:"bytes,3,opt,name=os,proto3" json:"os,omitempty"`                                            // "macos", "windows", "linux" (omitted when report_presence=false)
+	Keys                []*PublicKey           `protobuf:"bytes,4,rep,name=keys,proto3" json:"keys,omitempty"`                                        // Empty in v3 E2EE
+	KeyTags             [][]byte               `protobuf:"bytes,5,rep,name=key_tags,json=keyTags,proto3" json:"key_tags,omitempty"`                   // Blinded 32-byte HMAC routing tags
+	EncryptedKeys       *EncryptedEnvelope     `protobuf:"bytes,6,opt,name=encrypted_keys,json=encryptedKeys,proto3" json:"encrypted_keys,omitempty"` // Encrypted PublicKeyListPayload (symmetric under identities_key)
+	KeysUpdatedAtUnixMs uint64                 `protobuf:"varint,7,opt,name=keys_updated_at_unix_ms,json=keysUpdatedAtUnixMs,proto3" json:"keys_updated_at_unix_ms,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *WorkstationStatus) Reset() {
 	*x = WorkstationStatus{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[10]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -988,7 +1390,7 @@ func (x *WorkstationStatus) String() string {
 func (*WorkstationStatus) ProtoMessage() {}
 
 func (x *WorkstationStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[10]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1001,7 +1403,7 @@ func (x *WorkstationStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkstationStatus.ProtoReflect.Descriptor instead.
 func (*WorkstationStatus) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{10}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *WorkstationStatus) GetLastInputEpochMs() uint64 {
@@ -1032,6 +1434,28 @@ func (x *WorkstationStatus) GetKeys() []*PublicKey {
 	return nil
 }
 
+func (x *WorkstationStatus) GetKeyTags() [][]byte {
+	if x != nil {
+		return x.KeyTags
+	}
+	return nil
+}
+
+func (x *WorkstationStatus) GetEncryptedKeys() *EncryptedEnvelope {
+	if x != nil {
+		return x.EncryptedKeys
+	}
+	return nil
+}
+
+func (x *WorkstationStatus) GetKeysUpdatedAtUnixMs() uint64 {
+	if x != nil {
+		return x.KeysUpdatedAtUnixMs
+	}
+	return 0
+}
+
+// Immediate automated receipt sent by sshcast-client within <1.5s of receiving SignRequest
 type SignAck struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
@@ -1041,7 +1465,7 @@ type SignAck struct {
 
 func (x *SignAck) Reset() {
 	*x = SignAck{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[11]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1053,7 +1477,7 @@ func (x *SignAck) String() string {
 func (*SignAck) ProtoMessage() {}
 
 func (x *SignAck) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[11]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1066,7 +1490,7 @@ func (x *SignAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignAck.ProtoReflect.Descriptor instead.
 func (*SignAck) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{11}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *SignAck) GetRequestId() string {
@@ -1079,14 +1503,14 @@ func (x *SignAck) GetRequestId() string {
 type CancelSignRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"` // e.g. "Handled by another workstation" or "Relay timed out"
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CancelSignRequest) Reset() {
 	*x = CancelSignRequest{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[12]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1098,7 +1522,7 @@ func (x *CancelSignRequest) String() string {
 func (*CancelSignRequest) ProtoMessage() {}
 
 func (x *CancelSignRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[12]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1111,7 +1535,7 @@ func (x *CancelSignRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelSignRequest.ProtoReflect.Descriptor instead.
 func (*CancelSignRequest) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{12}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *CancelSignRequest) GetRequestId() string {
@@ -1139,7 +1563,7 @@ type ZellijSessionInfo struct {
 
 func (x *ZellijSessionInfo) Reset() {
 	*x = ZellijSessionInfo{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[13]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1151,7 +1575,7 @@ func (x *ZellijSessionInfo) String() string {
 func (*ZellijSessionInfo) ProtoMessage() {}
 
 func (x *ZellijSessionInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[13]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1164,7 +1588,7 @@ func (x *ZellijSessionInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ZellijSessionInfo.ProtoReflect.Descriptor instead.
 func (*ZellijSessionInfo) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{13}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ZellijSessionInfo) GetName() string {
@@ -1188,19 +1612,74 @@ func (x *ZellijSessionInfo) GetExited() bool {
 	return false
 }
 
+type RelayZellijStatusPayload struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ZellijEnabled bool                   `protobuf:"varint,1,opt,name=zellij_enabled,json=zellijEnabled,proto3" json:"zellij_enabled,omitempty"`
+	Sessions      []*ZellijSessionInfo   `protobuf:"bytes,2,rep,name=sessions,proto3" json:"sessions,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RelayZellijStatusPayload) Reset() {
+	*x = RelayZellijStatusPayload{}
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RelayZellijStatusPayload) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RelayZellijStatusPayload) ProtoMessage() {}
+
+func (x *RelayZellijStatusPayload) ProtoReflect() protoreflect.Message {
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RelayZellijStatusPayload.ProtoReflect.Descriptor instead.
+func (*RelayZellijStatusPayload) Descriptor() ([]byte, []int) {
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *RelayZellijStatusPayload) GetZellijEnabled() bool {
+	if x != nil {
+		return x.ZellijEnabled
+	}
+	return false
+}
+
+func (x *RelayZellijStatusPayload) GetSessions() []*ZellijSessionInfo {
+	if x != nil {
+		return x.Sessions
+	}
+	return nil
+}
+
 type RelayZellijStatus struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	NodeId          string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
 	ZellijEnabled   bool                   `protobuf:"varint,2,opt,name=zellij_enabled,json=zellijEnabled,proto3" json:"zellij_enabled,omitempty"`
 	Sessions        []*ZellijSessionInfo   `protobuf:"bytes,3,rep,name=sessions,proto3" json:"sessions,omitempty"`
 	UpdatedAtUnixMs uint64                 `protobuf:"varint,4,opt,name=updated_at_unix_ms,json=updatedAtUnixMs,proto3" json:"updated_at_unix_ms,omitempty"`
+	EncryptedStatus *EncryptedEnvelope     `protobuf:"bytes,5,opt,name=encrypted_status,json=encryptedStatus,proto3" json:"encrypted_status,omitempty"`
+	RelayGrant      *NodeGrant             `protobuf:"bytes,6,opt,name=relay_grant,json=relayGrant,proto3" json:"relay_grant,omitempty"`
+	RelaySignature  []byte                 `protobuf:"bytes,7,opt,name=relay_signature,json=relaySignature,proto3" json:"relay_signature,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
 
 func (x *RelayZellijStatus) Reset() {
 	*x = RelayZellijStatus{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[14]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1212,7 +1691,7 @@ func (x *RelayZellijStatus) String() string {
 func (*RelayZellijStatus) ProtoMessage() {}
 
 func (x *RelayZellijStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[14]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1225,7 +1704,7 @@ func (x *RelayZellijStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RelayZellijStatus.ProtoReflect.Descriptor instead.
 func (*RelayZellijStatus) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{14}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *RelayZellijStatus) GetNodeId() string {
@@ -1256,6 +1735,27 @@ func (x *RelayZellijStatus) GetUpdatedAtUnixMs() uint64 {
 	return 0
 }
 
+func (x *RelayZellijStatus) GetEncryptedStatus() *EncryptedEnvelope {
+	if x != nil {
+		return x.EncryptedStatus
+	}
+	return nil
+}
+
+func (x *RelayZellijStatus) GetRelayGrant() *NodeGrant {
+	if x != nil {
+		return x.RelayGrant
+	}
+	return nil
+}
+
+func (x *RelayZellijStatus) GetRelaySignature() []byte {
+	if x != nil {
+		return x.RelaySignature
+	}
+	return nil
+}
+
 type ZellijHostList struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Hosts         []*RelayZellijStatus   `protobuf:"bytes,1,rep,name=hosts,proto3" json:"hosts,omitempty"`
@@ -1265,7 +1765,7 @@ type ZellijHostList struct {
 
 func (x *ZellijHostList) Reset() {
 	*x = ZellijHostList{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[15]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1277,7 +1777,7 @@ func (x *ZellijHostList) String() string {
 func (*ZellijHostList) ProtoMessage() {}
 
 func (x *ZellijHostList) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[15]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1290,7 +1790,7 @@ func (x *ZellijHostList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ZellijHostList.ProtoReflect.Descriptor instead.
 func (*ZellijHostList) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{15}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ZellijHostList) GetHosts() []*RelayZellijStatus {
@@ -1310,13 +1810,14 @@ type ZellijTunnelFrame struct {
 	ErrorMessage    string                 `protobuf:"bytes,6,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
 	SenderGrant     *NodeGrant             `protobuf:"bytes,7,opt,name=sender_grant,json=senderGrant,proto3" json:"sender_grant,omitempty"`
 	SenderSignature []byte                 `protobuf:"bytes,8,opt,name=sender_signature,json=senderSignature,proto3" json:"sender_signature,omitempty"`
+	Seq             uint64                 `protobuf:"varint,9,opt,name=seq,proto3" json:"seq,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ZellijTunnelFrame) Reset() {
 	*x = ZellijTunnelFrame{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[16]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1328,7 +1829,7 @@ func (x *ZellijTunnelFrame) String() string {
 func (*ZellijTunnelFrame) ProtoMessage() {}
 
 func (x *ZellijTunnelFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[16]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1341,7 +1842,7 @@ func (x *ZellijTunnelFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ZellijTunnelFrame.ProtoReflect.Descriptor instead.
 func (*ZellijTunnelFrame) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{16}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ZellijTunnelFrame) GetTunnelId() string {
@@ -1400,6 +1901,13 @@ func (x *ZellijTunnelFrame) GetSenderSignature() []byte {
 	return nil
 }
 
+func (x *ZellijTunnelFrame) GetSeq() uint64 {
+	if x != nil {
+		return x.Seq
+	}
+	return 0
+}
+
 type RelayStreamMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Payload:
@@ -1414,7 +1922,7 @@ type RelayStreamMessage struct {
 
 func (x *RelayStreamMessage) Reset() {
 	*x = RelayStreamMessage{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[17]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1426,7 +1934,7 @@ func (x *RelayStreamMessage) String() string {
 func (*RelayStreamMessage) ProtoMessage() {}
 
 func (x *RelayStreamMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[17]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1439,7 +1947,7 @@ func (x *RelayStreamMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RelayStreamMessage.ProtoReflect.Descriptor instead.
 func (*RelayStreamMessage) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{17}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *RelayStreamMessage) GetPayload() isRelayStreamMessage_Payload {
@@ -1512,7 +2020,7 @@ type ServerToRelayMessage struct {
 
 func (x *ServerToRelayMessage) Reset() {
 	*x = ServerToRelayMessage{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[18]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1524,7 +2032,7 @@ func (x *ServerToRelayMessage) String() string {
 func (*ServerToRelayMessage) ProtoMessage() {}
 
 func (x *ServerToRelayMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[18]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1537,7 +2045,7 @@ func (x *ServerToRelayMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServerToRelayMessage.ProtoReflect.Descriptor instead.
 func (*ServerToRelayMessage) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{18}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ServerToRelayMessage) GetPayload() isServerToRelayMessage_Payload {
@@ -1613,7 +2121,7 @@ type ClientStreamMessage struct {
 
 func (x *ClientStreamMessage) Reset() {
 	*x = ClientStreamMessage{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[19]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1625,7 +2133,7 @@ func (x *ClientStreamMessage) String() string {
 func (*ClientStreamMessage) ProtoMessage() {}
 
 func (x *ClientStreamMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[19]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1638,7 +2146,7 @@ func (x *ClientStreamMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClientStreamMessage.ProtoReflect.Descriptor instead.
 func (*ClientStreamMessage) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{19}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ClientStreamMessage) GetPayload() isClientStreamMessage_Payload {
@@ -1707,27 +2215,27 @@ type isClientStreamMessage_Payload interface {
 }
 
 type ClientStreamMessage_AuthHandshake struct {
-	AuthHandshake *NodeAuth `protobuf:"bytes,1,opt,name=auth_handshake,json=authHandshake,proto3,oneof"`
+	AuthHandshake *NodeAuth `protobuf:"bytes,1,opt,name=auth_handshake,json=authHandshake,proto3,oneof"` // Sent as first message on stream open
 }
 
 type ClientStreamMessage_Status struct {
-	Status *WorkstationStatus `protobuf:"bytes,2,opt,name=status,proto3,oneof"`
+	Status *WorkstationStatus `protobuf:"bytes,2,opt,name=status,proto3,oneof"` // Sent every 25s and on activity/key changes
 }
 
 type ClientStreamMessage_SignAck struct {
-	SignAck *SignAck `protobuf:"bytes,3,opt,name=sign_ack,json=signAck,proto3,oneof"`
+	SignAck *SignAck `protobuf:"bytes,3,opt,name=sign_ack,json=signAck,proto3,oneof"` // Sent immediately when SignRequest arrives
 }
 
 type ClientStreamMessage_SignResponse struct {
-	SignResponse *SignResponse `protobuf:"bytes,4,opt,name=sign_response,json=signResponse,proto3,oneof"`
+	SignResponse *SignResponse `protobuf:"bytes,4,opt,name=sign_response,json=signResponse,proto3,oneof"` // Sent after policy auto-approve or user UI decision
 }
 
 type ClientStreamMessage_RequestZellijHosts struct {
-	RequestZellijHosts bool `protobuf:"varint,5,opt,name=request_zellij_hosts,json=requestZellijHosts,proto3,oneof"`
+	RequestZellijHosts bool `protobuf:"varint,5,opt,name=request_zellij_hosts,json=requestZellijHosts,proto3,oneof"` // Requests current ZellijHostList for this user
 }
 
 type ClientStreamMessage_ZellijFrame struct {
-	ZellijFrame *ZellijTunnelFrame `protobuf:"bytes,6,opt,name=zellij_frame,json=zellijFrame,proto3,oneof"`
+	ZellijFrame *ZellijTunnelFrame `protobuf:"bytes,6,opt,name=zellij_frame,json=zellijFrame,proto3,oneof"` // Tunnel frame or P2P_OFFER to relay_node_id
 }
 
 func (*ClientStreamMessage_AuthHandshake) isClientStreamMessage_Payload() {}
@@ -1758,7 +2266,7 @@ type ServerStreamMessage struct {
 
 func (x *ServerStreamMessage) Reset() {
 	*x = ServerStreamMessage{}
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[20]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1770,7 +2278,7 @@ func (x *ServerStreamMessage) String() string {
 func (*ServerStreamMessage) ProtoMessage() {}
 
 func (x *ServerStreamMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_sshcast_v1_sshcast_proto_msgTypes[20]
+	mi := &file_sshcast_v1_sshcast_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1783,7 +2291,7 @@ func (x *ServerStreamMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServerStreamMessage.ProtoReflect.Descriptor instead.
 func (*ServerStreamMessage) Descriptor() ([]byte, []int) {
-	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{20}
+	return file_sshcast_v1_sshcast_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ServerStreamMessage) GetPayload() isServerStreamMessage_Payload {
@@ -1874,7 +2382,204 @@ func (*ServerStreamMessage_ZellijFrame) isServerStreamMessage_Payload() {}
 
 var File_sshcast_v1_sshcast_proto protoreflect.FileDescriptor
 
-const file_sshcast_v1_sshcast_proto_rawDesc = "\n\x18sshcast/v1/sshcast.proto\x12\nsshcast.v1\"\xdf\x02\n\tNodeGrant\x12\x17\n\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1f\n\vuser_pubkey\x18\x02 \x01(\fR\nuserPubkey\x12\x17\n\anode_id\x18\x03 \x01(\tR\x06nodeId\x12(\n\x04role\x18\x04 \x01(\x0e2\x14.sshcast.v1.NodeRoleR\x04role\x12\x1f\n\vnode_pubkey\x18\x05 \x01(\fR\nnodePubkey\x12+\n\x12issued_at_unix_sec\x18\x06 \x01(\x04R\x0fissuedAtUnixSec\x12-\n\x13expires_at_unix_sec\x18\a \x01(\x04R\x10expiresAtUnixSec\x12%\n\x0euser_signature\x18\b \x01(\fR\ruserSignature\x121\n\tuser_cert\x18\t \x01(\v2\x14.sshcast.v1.UserCertR\buserCert\"\xa0\x01\n\bNodeAuth\x12+\n\x05grant\x18\x01 \x01(\v2\x15.sshcast.v1.NodeGrantR\x05grant\x12*\n\x11timestamp_unix_ms\x18\x02 \x01(\x04R\x0ftimestampUnixMs\x12\x14\n\x05nonce\x18\x03 \x01(\fR\x05nonce\x12%\n\x0enode_signature\x18\x04 \x01(\fR\rnodeSignature\"\x8a\x01\n\tPublicKey\x12\x19\n\bkey_blob\x18\x01 \x01(\fR\akeyBlob\x12\x18\n\acomment\x18\x02 \x01(\tR\acomment\x12-\n\x12fingerprint_sha256\x18\x03 \x01(\tR\x11fingerprintSha256\x12\x19\n\bkey_type\x18\x04 \x01(\tR\akeyType\"Q\n\x0fProcessAncestor\x12\x10\n\x03pid\x18\x01 \x01(\rR\x03pid\x12\x12\n\x04comm\x18\x02 \x01(\tR\x04comm\x12\x18\n\acmdline\x18\x03 \x01(\tR\acmdline\"\xcb\x01\n\x0eProcessContext\x12\x1a\n\bhostname\x18\x01 \x01(\tR\bhostname\x12\x10\n\x03uid\x18\x02 \x01(\rR\x03uid\x12\x10\n\x03pid\x18\x03 \x01(\rR\x03pid\x12\x12\n\x04comm\x18\x04 \x01(\tR\x04comm\x12\x18\n\acmdline\x18\x05 \x01(\tR\acmdline\x12\x10\n\x03cwd\x18\x06 \x01(\tR\x03cwd\x129\n\tancestors\x18\a \x03(\v2\x1b.sshcast.v1.ProcessAncestorR\tancestors\"\xd6\x01\n\x0eSshAuthContext\x12.\n\x13is_userauth_request\x18\x01 \x01(\bR\x11isUserauthRequest\x12'\n\x0ftarget_username\x18\x02 \x01(\tR\x0etargetUsername\x12!\n\fservice_name\x18\x03 \x01(\tR\vserviceName\x12)\n\x10pubkey_algorithm\x18\x04 \x01(\tR\x0fpubkeyAlgorithm\x12\x1d\n\nsession_id\x18\x05 \x01(\fR\tsessionId\"@\n\x14GetIdentitiesRequest\x12(\n\x04auth\x18\x01 \x01(\v2\x14.sshcast.v1.NodeAuthR\x04auth\"B\n\x15GetIdentitiesResponse\x12)\n\x04keys\x18\x01 \x03(\v2\x15.sshcast.v1.PublicKeyR\x04keys\"\xb3\x03\n\vSignRequest\x12\x1d\n\nrequest_id\x18\x01 \x01(\tR\trequestId\x12*\n\x11timestamp_unix_ms\x18\x02 \x01(\x04R\x0ftimestampUnixMs\x12\x19\n\bkey_blob\x18\x03 \x01(\fR\akeyBlob\x12\x12\n\x04data\x18\x04 \x01(\fR\x04data\x12\x14\n\x05flags\x18\x05 \x01(\rR\x05flags\x12C\n\x0fprocess_context\x18\x06 \x01(\v2\x1a.sshcast.v1.ProcessContextR\x0eprocessContext\x12D\n\x10ssh_auth_context\x18\a \x01(\v2\x1a.sshcast.v1.SshAuthContextR\x0esshAuthContext\x126\n\vrelay_grant\x18\b \x01(\v2\x15.sshcast.v1.NodeGrantR\nrelayGrant\x12'\n\x0frelay_signature\x18\t \x01(\fR\x0erelaySignature\x12(\n\x04auth\x18\n \x01(\v2\x14.sshcast.v1.NodeAuthR\x04auth\"\xc2\x01\n\fSignResponse\x12\x1d\n\nrequest_id\x18\x01 \x01(\tR\trequestId\x12\x1a\n\bapproved\x18\x02 \x01(\bR\bapproved\x12%\n\x0esignature_blob\x18\x03 \x01(\fR\rsignatureBlob\x12#\n\rerror_message\x18\x04 \x01(\tR\ferrorMessage\x12+\n\x12handled_by_node_id\x18\x05 \x01(\tR\x0fhandledByNodeId\"\xa0\x01\n\x11WorkstationStatus\x12-\n\x13last_input_epoch_ms\x18\x01 \x01(\x04R\x10lastInputEpochMs\x12!\n\fforce_active\x18\x02 \x01(\bR\vforceActive\x12\x0e\n\x02os\x18\x03 \x01(\tR\x02os\x12)\n\x04keys\x18\x04 \x03(\v2\x15.sshcast.v1.PublicKeyR\x04keys\"(\n\aSignAck\x12\x1d\n\nrequest_id\x18\x01 \x01(\tR\trequestId\"J\n\x11CancelSignRequest\x12\x1d\n\nrequest_id\x18\x01 \x01(\tR\trequestId\x12\x16\n\x06reason\x18\x02 \x01(\tR\x06reason\"b\n\x11ZellijSessionInfo\x12\x12\n\x04name\x18\x01 \x01(\tR\x04name\x12!\n\fcreated_info\x18\x02 \x01(\tR\vcreatedInfo\x12\x16\n\x06exited\x18\x03 \x01(\bR\x06exited\"\xbb\x01\n\x11RelayZellijStatus\x12\x17\n\anode_id\x18\x01 \x01(\tR\x06nodeId\x12%\n\x0ezellij_enabled\x18\x02 \x01(\bR\rzellijEnabled\x129\n\bsessions\x18\x03 \x03(\v2\x1d.sshcast.v1.ZellijSessionInfoR\bsessions\x12+\n\x12updated_at_unix_ms\x18\x04 \x01(\x04R\x0fupdatedAtUnixMs\"E\n\x0eZellijHostList\x123\n\x05hosts\x18\x01 \x03(\v2\x1d.sshcast.v1.RelayZellijStatusR\x05hosts\"\xda\x02\n\x11ZellijTunnelFrame\x12\x1b\n\ttunnel_id\x18\x01 \x01(\tR\btunnelId\x12\"\n\rrelay_node_id\x18\x02 \x01(\tR\vrelayNodeId\x12$\n\x0eclient_node_id\x18\x03 \x01(\tR\fclientNodeId\x12:\n\nframe_type\x18\x04 \x01(\x0e2\x1b.sshcast.v1.ZellijFrameTypeR\tframeType\x12\x18\n\apayload\x18\x05 \x01(\fR\apayload\x12#\n\rerror_message\x18\x06 \x01(\tR\ferrorMessage\x128\n\fsender_grant\x18\a \x01(\v2\x15.sshcast.v1.NodeGrantR\vsenderGrant\x12)\n\x10sender_signature\x18\b \x01(\fR\x0fsenderSignature\"\xe8\x01\n\x12RelayStreamMessage\x12=\n\x0eauth_handshake\x18\x01 \x01(\v2\x14.sshcast.v1.NodeAuthH\x00R\rauthHandshake\x12D\n\rzellij_status\x18\x02 \x01(\v2\x1d.sshcast.v1.RelayZellijStatusH\x00R\fzellijStatus\x12B\n\fzellij_frame\x18\x03 \x01(\v2\x1d.sshcast.v1.ZellijTunnelFrameH\x00R\vzellijFrameB\t\n\apayload\"\xcf\x01\n\x14ServerToRelayMessage\x12;\n\x19server_heartbeat_epoch_ms\x18\x01 \x01(\x04H\x00R\x16serverHeartbeatEpochMs\x12+\n\x10refresh_sessions\x18\x02 \x01(\bH\x00R\x0frefreshSessions\x12B\n\fzellij_frame\x18\x03 \x01(\v2\x1d.sshcast.v1.ZellijTunnelFrameH\x00R\vzellijFrameB\t\n\apayload\"\x83\x03\n\x13ClientStreamMessage\x12=\n\x0eauth_handshake\x18\x01 \x01(\v2\x14.sshcast.v1.NodeAuthH\x00R\rauthHandshake\x127\n\x06status\x18\x02 \x01(\v2\x1d.sshcast.v1.WorkstationStatusH\x00R\x06status\x120\n\bsign_ack\x18\x03 \x01(\v2\x13.sshcast.v1.SignAckH\x00R\asignAck\x12?\n\rsign_response\x18\x04 \x01(\v2\x18.sshcast.v1.SignResponseH\x00R\fsignResponse\x122\n\x14request_zellij_hosts\x18\x05 \x01(\bH\x00R\x12requestZellijHosts\x12B\n\fzellij_frame\x18\x06 \x01(\v2\x1d.sshcast.v1.ZellijTunnelFrameH\x00R\vzellijFrameB\t\n\apayload\"\xf8\x02\n\x13ServerStreamMessage\x12<\n\fsign_request\x18\x01 \x01(\v2\x17.sshcast.v1.SignRequestH\x00R\vsignRequest\x12O\n\x13cancel_sign_request\x18\x02 \x01(\v2\x1d.sshcast.v1.CancelSignRequestH\x00R\x11cancelSignRequest\x12;\n\x19server_heartbeat_epoch_ms\x18\x03 \x01(\x04H\x00R\x16serverHeartbeatEpochMs\x12F\n\x10zellij_host_list\x18\x04 \x01(\v2\x1a.sshcast.v1.ZellijHostListH\x00R\x0ezellijHostList\x12B\n\fzellij_frame\x18\x05 \x01(\v2\x1d.sshcast.v1.ZellijTunnelFrameH\x00R\vzellijFrameB\t\n\apayload\"\xf8\x01\n\bUserCert\x12\x17\n\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1f\n\vuser_pubkey\x18\x02 \x01(\fR\nuserPubkey\x12'\n\x0foperator_pubkey\x18\x03 \x01(\fR\x0eoperatorPubkey\x12+\n\x12issued_at_unix_sec\x18\x04 \x01(\x04R\x0fissuedAtUnixSec\x12-\n\x13expires_at_unix_sec\x18\x05 \x01(\x04R\x10expiresAtUnixSec\x12-\n\x12operator_signature\x18\x06 \x01(\fR\x11operatorSignature*P\n\bNodeRole\x12\x19\n\x15NODE_ROLE_UNSPECIFIED\x10\x00\x12\x13\n\x0fNODE_ROLE_RELAY\x10\x01\x12\x14\n\x10NODE_ROLE_CLIENT\x10\x02*\xcc\x01\n\x0fZellijFrameType\x12!\n\x1dZELLIJ_FRAME_TYPE_UNSPECIFIED\x10\x00\x12\x1a\n\x16ZELLIJ_FRAME_TYPE_OPEN\x10\x01\x12\x1a\n\x16ZELLIJ_FRAME_TYPE_DATA\x10\x02\x12\x1b\n\x17ZELLIJ_FRAME_TYPE_CLOSE\x10\x03\x12\x1f\n\x1bZELLIJ_FRAME_TYPE_P2P_OFFER\x10\x04\x12 \n\x1cZELLIJ_FRAME_TYPE_P2P_ANSWER\x10\x052\xd3\x02\n\x0eSshcastService\x12T\n\rGetIdentities\x12 .sshcast.v1.GetIdentitiesRequest\x1a!.sshcast.v1.GetIdentitiesResponse\x129\n\x04Sign\x12\x17.sshcast.v1.SignRequest\x1a\x18.sshcast.v1.SignResponse\x12Z\n\x12ConnectWorkstation\x12\x1f.sshcast.v1.ClientStreamMessage\x1a\x1f.sshcast.v1.ServerStreamMessage(\x010\x01\x12T\n\fConnectRelay\x12\x1e.sshcast.v1.RelayStreamMessage\x1a .sshcast.v1.ServerToRelayMessage(\x010\x01B9Z7stingr.net/go/sshcast-proto/gen/go/sshcast/v1;sshcastv1b\x06proto3"
+const file_sshcast_v1_sshcast_proto_rawDesc = "" +
+	"\n" +
+	"\x18sshcast/v1/sshcast.proto\x12\n" +
+	"sshcast.v1\"\xf8\x01\n" +
+	"\bUserCert\x12\x17\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1f\n" +
+	"\vuser_pubkey\x18\x02 \x01(\fR\n" +
+	"userPubkey\x12'\n" +
+	"\x0foperator_pubkey\x18\x03 \x01(\fR\x0eoperatorPubkey\x12+\n" +
+	"\x12issued_at_unix_sec\x18\x04 \x01(\x04R\x0fissuedAtUnixSec\x12-\n" +
+	"\x13expires_at_unix_sec\x18\x05 \x01(\x04R\x10expiresAtUnixSec\x12-\n" +
+	"\x12operator_signature\x18\x06 \x01(\fR\x11operatorSignature\"\x87\x03\n" +
+	"\tNodeGrant\x12\x17\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1f\n" +
+	"\vuser_pubkey\x18\x02 \x01(\fR\n" +
+	"userPubkey\x12\x17\n" +
+	"\anode_id\x18\x03 \x01(\tR\x06nodeId\x12(\n" +
+	"\x04role\x18\x04 \x01(\x0e2\x14.sshcast.v1.NodeRoleR\x04role\x12\x1f\n" +
+	"\vnode_pubkey\x18\x05 \x01(\fR\n" +
+	"nodePubkey\x12+\n" +
+	"\x12issued_at_unix_sec\x18\x06 \x01(\x04R\x0fissuedAtUnixSec\x12-\n" +
+	"\x13expires_at_unix_sec\x18\a \x01(\x04R\x10expiresAtUnixSec\x12%\n" +
+	"\x0euser_signature\x18\b \x01(\fR\ruserSignature\x121\n" +
+	"\tuser_cert\x18\t \x01(\v2\x14.sshcast.v1.UserCertR\buserCert\x12&\n" +
+	"\x0fuser_enc_pubkey\x18\n" +
+	" \x01(\fR\ruserEncPubkey\"\x90\x01\n" +
+	"\x11EncryptedEnvelope\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\rR\aversion\x12+\n" +
+	"\x11kem_encapsulation\x18\x02 \x01(\fR\x10kemEncapsulation\x12\x14\n" +
+	"\x05nonce\x18\x03 \x01(\fR\x05nonce\x12\x1e\n" +
+	"\n" +
+	"ciphertext\x18\x04 \x01(\fR\n" +
+	"ciphertext\"A\n" +
+	"\x14PublicKeyListPayload\x12)\n" +
+	"\x04keys\x18\x01 \x03(\v2\x15.sshcast.v1.PublicKeyR\x04keys\"\xc1\x01\n" +
+	"\x18WorkstationEncryptedKeys\x12\x17\n" +
+	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12D\n" +
+	"\x0eencrypted_keys\x18\x02 \x01(\v2\x1d.sshcast.v1.EncryptedEnvelopeR\rencryptedKeys\x12\x19\n" +
+	"\bkey_tags\x18\x03 \x03(\fR\akeyTags\x12+\n" +
+	"\x12updated_at_unix_ms\x18\x04 \x01(\x04R\x0fupdatedAtUnixMs\"\xa0\x01\n" +
+	"\bNodeAuth\x12+\n" +
+	"\x05grant\x18\x01 \x01(\v2\x15.sshcast.v1.NodeGrantR\x05grant\x12*\n" +
+	"\x11timestamp_unix_ms\x18\x02 \x01(\x04R\x0ftimestampUnixMs\x12\x14\n" +
+	"\x05nonce\x18\x03 \x01(\fR\x05nonce\x12%\n" +
+	"\x0enode_signature\x18\x04 \x01(\fR\rnodeSignature\"\x8a\x01\n" +
+	"\tPublicKey\x12\x19\n" +
+	"\bkey_blob\x18\x01 \x01(\fR\akeyBlob\x12\x18\n" +
+	"\acomment\x18\x02 \x01(\tR\acomment\x12-\n" +
+	"\x12fingerprint_sha256\x18\x03 \x01(\tR\x11fingerprintSha256\x12\x19\n" +
+	"\bkey_type\x18\x04 \x01(\tR\akeyType\"Q\n" +
+	"\x0fProcessAncestor\x12\x10\n" +
+	"\x03pid\x18\x01 \x01(\rR\x03pid\x12\x12\n" +
+	"\x04comm\x18\x02 \x01(\tR\x04comm\x12\x18\n" +
+	"\acmdline\x18\x03 \x01(\tR\acmdline\"\xcb\x01\n" +
+	"\x0eProcessContext\x12\x1a\n" +
+	"\bhostname\x18\x01 \x01(\tR\bhostname\x12\x10\n" +
+	"\x03uid\x18\x02 \x01(\rR\x03uid\x12\x10\n" +
+	"\x03pid\x18\x03 \x01(\rR\x03pid\x12\x12\n" +
+	"\x04comm\x18\x04 \x01(\tR\x04comm\x12\x18\n" +
+	"\acmdline\x18\x05 \x01(\tR\acmdline\x12\x10\n" +
+	"\x03cwd\x18\x06 \x01(\tR\x03cwd\x129\n" +
+	"\tancestors\x18\a \x03(\v2\x1b.sshcast.v1.ProcessAncestorR\tancestors\"\xd6\x01\n" +
+	"\x0eSshAuthContext\x12.\n" +
+	"\x13is_userauth_request\x18\x01 \x01(\bR\x11isUserauthRequest\x12'\n" +
+	"\x0ftarget_username\x18\x02 \x01(\tR\x0etargetUsername\x12!\n" +
+	"\fservice_name\x18\x03 \x01(\tR\vserviceName\x12)\n" +
+	"\x10pubkey_algorithm\x18\x04 \x01(\tR\x0fpubkeyAlgorithm\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x05 \x01(\fR\tsessionId\"@\n" +
+	"\x14GetIdentitiesRequest\x12(\n" +
+	"\x04auth\x18\x01 \x01(\v2\x14.sshcast.v1.NodeAuthR\x04auth\"\x96\x01\n" +
+	"\x15GetIdentitiesResponse\x12)\n" +
+	"\x04keys\x18\x01 \x03(\v2\x15.sshcast.v1.PublicKeyR\x04keys\x12R\n" +
+	"\x12encrypted_key_sets\x18\x02 \x03(\v2$.sshcast.v1.WorkstationEncryptedKeysR\x10encryptedKeySets\"\x99\x02\n" +
+	"\x12SignRequestPayload\x12\x19\n" +
+	"\bkey_blob\x18\x01 \x01(\fR\akeyBlob\x12\x12\n" +
+	"\x04data\x18\x02 \x01(\fR\x04data\x12\x14\n" +
+	"\x05flags\x18\x03 \x01(\rR\x05flags\x12C\n" +
+	"\x0fprocess_context\x18\x04 \x01(\v2\x1a.sshcast.v1.ProcessContextR\x0eprocessContext\x12D\n" +
+	"\x10ssh_auth_context\x18\x05 \x01(\v2\x1a.sshcast.v1.SshAuthContextR\x0esshAuthContext\x123\n" +
+	"\x16relay_reply_kem_pubkey\x18\x06 \x01(\fR\x13relayReplyKemPubkey\"\x98\x04\n" +
+	"\vSignRequest\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12*\n" +
+	"\x11timestamp_unix_ms\x18\x02 \x01(\x04R\x0ftimestampUnixMs\x12\x19\n" +
+	"\bkey_blob\x18\x03 \x01(\fR\akeyBlob\x12\x12\n" +
+	"\x04data\x18\x04 \x01(\fR\x04data\x12\x14\n" +
+	"\x05flags\x18\x05 \x01(\rR\x05flags\x12C\n" +
+	"\x0fprocess_context\x18\x06 \x01(\v2\x1a.sshcast.v1.ProcessContextR\x0eprocessContext\x12D\n" +
+	"\x10ssh_auth_context\x18\a \x01(\v2\x1a.sshcast.v1.SshAuthContextR\x0esshAuthContext\x126\n" +
+	"\vrelay_grant\x18\b \x01(\v2\x15.sshcast.v1.NodeGrantR\n" +
+	"relayGrant\x12'\n" +
+	"\x0frelay_signature\x18\t \x01(\fR\x0erelaySignature\x12(\n" +
+	"\x04auth\x18\n" +
+	" \x01(\v2\x14.sshcast.v1.NodeAuthR\x04auth\x12\x17\n" +
+	"\akey_tag\x18\v \x01(\fR\x06keyTag\x12J\n" +
+	"\x11encrypted_payload\x18\f \x01(\v2\x1d.sshcast.v1.EncryptedEnvelopeR\x10encryptedPayload\"\xaa\x01\n" +
+	"\x13SignResponsePayload\x12\x1a\n" +
+	"\bapproved\x18\x01 \x01(\bR\bapproved\x12%\n" +
+	"\x0esignature_blob\x18\x02 \x01(\fR\rsignatureBlob\x12#\n" +
+	"\rerror_message\x18\x03 \x01(\tR\ferrorMessage\x12+\n" +
+	"\x12handled_by_node_id\x18\x04 \x01(\tR\x0fhandledByNodeId\"\xf3\x02\n" +
+	"\fSignResponse\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1a\n" +
+	"\bapproved\x18\x02 \x01(\bR\bapproved\x12%\n" +
+	"\x0esignature_blob\x18\x03 \x01(\fR\rsignatureBlob\x12#\n" +
+	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage\x12+\n" +
+	"\x12handled_by_node_id\x18\x05 \x01(\tR\x0fhandledByNodeId\x12J\n" +
+	"\x11encrypted_payload\x18\x06 \x01(\v2\x1d.sshcast.v1.EncryptedEnvelopeR\x10encryptedPayload\x128\n" +
+	"\fclient_grant\x18\a \x01(\v2\x15.sshcast.v1.NodeGrantR\vclientGrant\x12)\n" +
+	"\x10client_signature\x18\b \x01(\fR\x0fclientSignature\"\xb7\x02\n" +
+	"\x11WorkstationStatus\x12-\n" +
+	"\x13last_input_epoch_ms\x18\x01 \x01(\x04R\x10lastInputEpochMs\x12!\n" +
+	"\fforce_active\x18\x02 \x01(\bR\vforceActive\x12\x0e\n" +
+	"\x02os\x18\x03 \x01(\tR\x02os\x12)\n" +
+	"\x04keys\x18\x04 \x03(\v2\x15.sshcast.v1.PublicKeyR\x04keys\x12\x19\n" +
+	"\bkey_tags\x18\x05 \x03(\fR\akeyTags\x12D\n" +
+	"\x0eencrypted_keys\x18\x06 \x01(\v2\x1d.sshcast.v1.EncryptedEnvelopeR\rencryptedKeys\x124\n" +
+	"\x17keys_updated_at_unix_ms\x18\a \x01(\x04R\x13keysUpdatedAtUnixMs\"(\n" +
+	"\aSignAck\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\"J\n" +
+	"\x11CancelSignRequest\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\"b\n" +
+	"\x11ZellijSessionInfo\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
+	"\fcreated_info\x18\x02 \x01(\tR\vcreatedInfo\x12\x16\n" +
+	"\x06exited\x18\x03 \x01(\bR\x06exited\"|\n" +
+	"\x18RelayZellijStatusPayload\x12%\n" +
+	"\x0ezellij_enabled\x18\x01 \x01(\bR\rzellijEnabled\x129\n" +
+	"\bsessions\x18\x02 \x03(\v2\x1d.sshcast.v1.ZellijSessionInfoR\bsessions\"\xe6\x02\n" +
+	"\x11RelayZellijStatus\x12\x17\n" +
+	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12%\n" +
+	"\x0ezellij_enabled\x18\x02 \x01(\bR\rzellijEnabled\x129\n" +
+	"\bsessions\x18\x03 \x03(\v2\x1d.sshcast.v1.ZellijSessionInfoR\bsessions\x12+\n" +
+	"\x12updated_at_unix_ms\x18\x04 \x01(\x04R\x0fupdatedAtUnixMs\x12H\n" +
+	"\x10encrypted_status\x18\x05 \x01(\v2\x1d.sshcast.v1.EncryptedEnvelopeR\x0fencryptedStatus\x126\n" +
+	"\vrelay_grant\x18\x06 \x01(\v2\x15.sshcast.v1.NodeGrantR\n" +
+	"relayGrant\x12'\n" +
+	"\x0frelay_signature\x18\a \x01(\fR\x0erelaySignature\"E\n" +
+	"\x0eZellijHostList\x123\n" +
+	"\x05hosts\x18\x01 \x03(\v2\x1d.sshcast.v1.RelayZellijStatusR\x05hosts\"\xec\x02\n" +
+	"\x11ZellijTunnelFrame\x12\x1b\n" +
+	"\ttunnel_id\x18\x01 \x01(\tR\btunnelId\x12\"\n" +
+	"\rrelay_node_id\x18\x02 \x01(\tR\vrelayNodeId\x12$\n" +
+	"\x0eclient_node_id\x18\x03 \x01(\tR\fclientNodeId\x12:\n" +
+	"\n" +
+	"frame_type\x18\x04 \x01(\x0e2\x1b.sshcast.v1.ZellijFrameTypeR\tframeType\x12\x18\n" +
+	"\apayload\x18\x05 \x01(\fR\apayload\x12#\n" +
+	"\rerror_message\x18\x06 \x01(\tR\ferrorMessage\x128\n" +
+	"\fsender_grant\x18\a \x01(\v2\x15.sshcast.v1.NodeGrantR\vsenderGrant\x12)\n" +
+	"\x10sender_signature\x18\b \x01(\fR\x0fsenderSignature\x12\x10\n" +
+	"\x03seq\x18\t \x01(\x04R\x03seq\"\xe8\x01\n" +
+	"\x12RelayStreamMessage\x12=\n" +
+	"\x0eauth_handshake\x18\x01 \x01(\v2\x14.sshcast.v1.NodeAuthH\x00R\rauthHandshake\x12D\n" +
+	"\rzellij_status\x18\x02 \x01(\v2\x1d.sshcast.v1.RelayZellijStatusH\x00R\fzellijStatus\x12B\n" +
+	"\fzellij_frame\x18\x03 \x01(\v2\x1d.sshcast.v1.ZellijTunnelFrameH\x00R\vzellijFrameB\t\n" +
+	"\apayload\"\xcf\x01\n" +
+	"\x14ServerToRelayMessage\x12;\n" +
+	"\x19server_heartbeat_epoch_ms\x18\x01 \x01(\x04H\x00R\x16serverHeartbeatEpochMs\x12+\n" +
+	"\x10refresh_sessions\x18\x02 \x01(\bH\x00R\x0frefreshSessions\x12B\n" +
+	"\fzellij_frame\x18\x03 \x01(\v2\x1d.sshcast.v1.ZellijTunnelFrameH\x00R\vzellijFrameB\t\n" +
+	"\apayload\"\x83\x03\n" +
+	"\x13ClientStreamMessage\x12=\n" +
+	"\x0eauth_handshake\x18\x01 \x01(\v2\x14.sshcast.v1.NodeAuthH\x00R\rauthHandshake\x127\n" +
+	"\x06status\x18\x02 \x01(\v2\x1d.sshcast.v1.WorkstationStatusH\x00R\x06status\x120\n" +
+	"\bsign_ack\x18\x03 \x01(\v2\x13.sshcast.v1.SignAckH\x00R\asignAck\x12?\n" +
+	"\rsign_response\x18\x04 \x01(\v2\x18.sshcast.v1.SignResponseH\x00R\fsignResponse\x122\n" +
+	"\x14request_zellij_hosts\x18\x05 \x01(\bH\x00R\x12requestZellijHosts\x12B\n" +
+	"\fzellij_frame\x18\x06 \x01(\v2\x1d.sshcast.v1.ZellijTunnelFrameH\x00R\vzellijFrameB\t\n" +
+	"\apayload\"\xf8\x02\n" +
+	"\x13ServerStreamMessage\x12<\n" +
+	"\fsign_request\x18\x01 \x01(\v2\x17.sshcast.v1.SignRequestH\x00R\vsignRequest\x12O\n" +
+	"\x13cancel_sign_request\x18\x02 \x01(\v2\x1d.sshcast.v1.CancelSignRequestH\x00R\x11cancelSignRequest\x12;\n" +
+	"\x19server_heartbeat_epoch_ms\x18\x03 \x01(\x04H\x00R\x16serverHeartbeatEpochMs\x12F\n" +
+	"\x10zellij_host_list\x18\x04 \x01(\v2\x1a.sshcast.v1.ZellijHostListH\x00R\x0ezellijHostList\x12B\n" +
+	"\fzellij_frame\x18\x05 \x01(\v2\x1d.sshcast.v1.ZellijTunnelFrameH\x00R\vzellijFrameB\t\n" +
+	"\apayload*P\n" +
+	"\bNodeRole\x12\x19\n" +
+	"\x15NODE_ROLE_UNSPECIFIED\x10\x00\x12\x13\n" +
+	"\x0fNODE_ROLE_RELAY\x10\x01\x12\x14\n" +
+	"\x10NODE_ROLE_CLIENT\x10\x02*\xec\x01\n" +
+	"\x0fZellijFrameType\x12!\n" +
+	"\x1dZELLIJ_FRAME_TYPE_UNSPECIFIED\x10\x00\x12\x1a\n" +
+	"\x16ZELLIJ_FRAME_TYPE_OPEN\x10\x01\x12\x1a\n" +
+	"\x16ZELLIJ_FRAME_TYPE_DATA\x10\x02\x12\x1b\n" +
+	"\x17ZELLIJ_FRAME_TYPE_CLOSE\x10\x03\x12\x1f\n" +
+	"\x1bZELLIJ_FRAME_TYPE_P2P_OFFER\x10\x04\x12 \n" +
+	"\x1cZELLIJ_FRAME_TYPE_P2P_ANSWER\x10\x05\x12\x1e\n" +
+	"\x1aZELLIJ_FRAME_TYPE_OPEN_ACK\x10\x062\xd3\x02\n" +
+	"\x0eSshcastService\x12T\n" +
+	"\rGetIdentities\x12 .sshcast.v1.GetIdentitiesRequest\x1a!.sshcast.v1.GetIdentitiesResponse\x129\n" +
+	"\x04Sign\x12\x17.sshcast.v1.SignRequest\x1a\x18.sshcast.v1.SignResponse\x12Z\n" +
+	"\x12ConnectWorkstation\x12\x1f.sshcast.v1.ClientStreamMessage\x1a\x1f.sshcast.v1.ServerStreamMessage(\x010\x01\x12T\n" +
+	"\fConnectRelay\x12\x1e.sshcast.v1.RelayStreamMessage\x1a .sshcast.v1.ServerToRelayMessage(\x010\x01B9Z7stingr.net/go/sshcast-proto/gen/go/sshcast/v1;sshcastv1b\x06proto3"
 
 var (
 	file_sshcast_v1_sshcast_proto_rawDescOnce sync.Once
@@ -1889,75 +2594,93 @@ func file_sshcast_v1_sshcast_proto_rawDescGZIP() []byte {
 }
 
 var file_sshcast_v1_sshcast_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_sshcast_v1_sshcast_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
+var file_sshcast_v1_sshcast_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
 var file_sshcast_v1_sshcast_proto_goTypes = []any{
-	(NodeRole)(0),                 // 0: sshcast.v1.NodeRole
-	(ZellijFrameType)(0),          // 1: sshcast.v1.ZellijFrameType
-	(*NodeGrant)(nil),             // 2: sshcast.v1.NodeGrant
-	(*NodeAuth)(nil),              // 3: sshcast.v1.NodeAuth
-	(*PublicKey)(nil),             // 4: sshcast.v1.PublicKey
-	(*ProcessAncestor)(nil),       // 5: sshcast.v1.ProcessAncestor
-	(*ProcessContext)(nil),        // 6: sshcast.v1.ProcessContext
-	(*SshAuthContext)(nil),        // 7: sshcast.v1.SshAuthContext
-	(*GetIdentitiesRequest)(nil),  // 8: sshcast.v1.GetIdentitiesRequest
-	(*GetIdentitiesResponse)(nil), // 9: sshcast.v1.GetIdentitiesResponse
-	(*SignRequest)(nil),           // 10: sshcast.v1.SignRequest
-	(*SignResponse)(nil),          // 11: sshcast.v1.SignResponse
-	(*WorkstationStatus)(nil),     // 12: sshcast.v1.WorkstationStatus
-	(*SignAck)(nil),               // 13: sshcast.v1.SignAck
-	(*CancelSignRequest)(nil),     // 14: sshcast.v1.CancelSignRequest
-	(*ZellijSessionInfo)(nil),     // 15: sshcast.v1.ZellijSessionInfo
-	(*RelayZellijStatus)(nil),     // 16: sshcast.v1.RelayZellijStatus
-	(*ZellijHostList)(nil),        // 17: sshcast.v1.ZellijHostList
-	(*ZellijTunnelFrame)(nil),     // 18: sshcast.v1.ZellijTunnelFrame
-	(*RelayStreamMessage)(nil),    // 19: sshcast.v1.RelayStreamMessage
-	(*ServerToRelayMessage)(nil),  // 20: sshcast.v1.ServerToRelayMessage
-	(*ClientStreamMessage)(nil),   // 21: sshcast.v1.ClientStreamMessage
-	(*ServerStreamMessage)(nil),   // 22: sshcast.v1.ServerStreamMessage
-	(*UserCert)(nil),              // 23: sshcast.v1.UserCert
+	(NodeRole)(0),                    // 0: sshcast.v1.NodeRole
+	(ZellijFrameType)(0),             // 1: sshcast.v1.ZellijFrameType
+	(*UserCert)(nil),                 // 2: sshcast.v1.UserCert
+	(*NodeGrant)(nil),                // 3: sshcast.v1.NodeGrant
+	(*EncryptedEnvelope)(nil),        // 4: sshcast.v1.EncryptedEnvelope
+	(*PublicKeyListPayload)(nil),     // 5: sshcast.v1.PublicKeyListPayload
+	(*WorkstationEncryptedKeys)(nil), // 6: sshcast.v1.WorkstationEncryptedKeys
+	(*NodeAuth)(nil),                 // 7: sshcast.v1.NodeAuth
+	(*PublicKey)(nil),                // 8: sshcast.v1.PublicKey
+	(*ProcessAncestor)(nil),          // 9: sshcast.v1.ProcessAncestor
+	(*ProcessContext)(nil),           // 10: sshcast.v1.ProcessContext
+	(*SshAuthContext)(nil),           // 11: sshcast.v1.SshAuthContext
+	(*GetIdentitiesRequest)(nil),     // 12: sshcast.v1.GetIdentitiesRequest
+	(*GetIdentitiesResponse)(nil),    // 13: sshcast.v1.GetIdentitiesResponse
+	(*SignRequestPayload)(nil),       // 14: sshcast.v1.SignRequestPayload
+	(*SignRequest)(nil),              // 15: sshcast.v1.SignRequest
+	(*SignResponsePayload)(nil),      // 16: sshcast.v1.SignResponsePayload
+	(*SignResponse)(nil),             // 17: sshcast.v1.SignResponse
+	(*WorkstationStatus)(nil),        // 18: sshcast.v1.WorkstationStatus
+	(*SignAck)(nil),                  // 19: sshcast.v1.SignAck
+	(*CancelSignRequest)(nil),        // 20: sshcast.v1.CancelSignRequest
+	(*ZellijSessionInfo)(nil),        // 21: sshcast.v1.ZellijSessionInfo
+	(*RelayZellijStatusPayload)(nil), // 22: sshcast.v1.RelayZellijStatusPayload
+	(*RelayZellijStatus)(nil),        // 23: sshcast.v1.RelayZellijStatus
+	(*ZellijHostList)(nil),           // 24: sshcast.v1.ZellijHostList
+	(*ZellijTunnelFrame)(nil),        // 25: sshcast.v1.ZellijTunnelFrame
+	(*RelayStreamMessage)(nil),       // 26: sshcast.v1.RelayStreamMessage
+	(*ServerToRelayMessage)(nil),     // 27: sshcast.v1.ServerToRelayMessage
+	(*ClientStreamMessage)(nil),      // 28: sshcast.v1.ClientStreamMessage
+	(*ServerStreamMessage)(nil),      // 29: sshcast.v1.ServerStreamMessage
 }
 var file_sshcast_v1_sshcast_proto_depIdxs = []int32{
 	0,  // 0: sshcast.v1.NodeGrant.role:type_name -> sshcast.v1.NodeRole
-	23, // 1: sshcast.v1.NodeGrant.user_cert:type_name -> sshcast.v1.UserCert
-	2,  // 2: sshcast.v1.NodeAuth.grant:type_name -> sshcast.v1.NodeGrant
-	5,  // 3: sshcast.v1.ProcessContext.ancestors:type_name -> sshcast.v1.ProcessAncestor
-	3,  // 4: sshcast.v1.GetIdentitiesRequest.auth:type_name -> sshcast.v1.NodeAuth
-	4,  // 5: sshcast.v1.GetIdentitiesResponse.keys:type_name -> sshcast.v1.PublicKey
-	6,  // 6: sshcast.v1.SignRequest.process_context:type_name -> sshcast.v1.ProcessContext
-	7,  // 7: sshcast.v1.SignRequest.ssh_auth_context:type_name -> sshcast.v1.SshAuthContext
-	2,  // 8: sshcast.v1.SignRequest.relay_grant:type_name -> sshcast.v1.NodeGrant
-	3,  // 9: sshcast.v1.SignRequest.auth:type_name -> sshcast.v1.NodeAuth
-	4,  // 10: sshcast.v1.WorkstationStatus.keys:type_name -> sshcast.v1.PublicKey
-	15, // 11: sshcast.v1.RelayZellijStatus.sessions:type_name -> sshcast.v1.ZellijSessionInfo
-	16, // 12: sshcast.v1.ZellijHostList.hosts:type_name -> sshcast.v1.RelayZellijStatus
-	1,  // 13: sshcast.v1.ZellijTunnelFrame.frame_type:type_name -> sshcast.v1.ZellijFrameType
-	2,  // 14: sshcast.v1.ZellijTunnelFrame.sender_grant:type_name -> sshcast.v1.NodeGrant
-	3,  // 15: sshcast.v1.RelayStreamMessage.auth_handshake:type_name -> sshcast.v1.NodeAuth
-	16, // 16: sshcast.v1.RelayStreamMessage.zellij_status:type_name -> sshcast.v1.RelayZellijStatus
-	18, // 17: sshcast.v1.RelayStreamMessage.zellij_frame:type_name -> sshcast.v1.ZellijTunnelFrame
-	18, // 18: sshcast.v1.ServerToRelayMessage.zellij_frame:type_name -> sshcast.v1.ZellijTunnelFrame
-	3,  // 19: sshcast.v1.ClientStreamMessage.auth_handshake:type_name -> sshcast.v1.NodeAuth
-	12, // 20: sshcast.v1.ClientStreamMessage.status:type_name -> sshcast.v1.WorkstationStatus
-	13, // 21: sshcast.v1.ClientStreamMessage.sign_ack:type_name -> sshcast.v1.SignAck
-	11, // 22: sshcast.v1.ClientStreamMessage.sign_response:type_name -> sshcast.v1.SignResponse
-	18, // 23: sshcast.v1.ClientStreamMessage.zellij_frame:type_name -> sshcast.v1.ZellijTunnelFrame
-	10, // 24: sshcast.v1.ServerStreamMessage.sign_request:type_name -> sshcast.v1.SignRequest
-	14, // 25: sshcast.v1.ServerStreamMessage.cancel_sign_request:type_name -> sshcast.v1.CancelSignRequest
-	17, // 26: sshcast.v1.ServerStreamMessage.zellij_host_list:type_name -> sshcast.v1.ZellijHostList
-	18, // 27: sshcast.v1.ServerStreamMessage.zellij_frame:type_name -> sshcast.v1.ZellijTunnelFrame
-	8,  // 28: sshcast.v1.SshcastService.GetIdentities:input_type -> sshcast.v1.GetIdentitiesRequest
-	10, // 29: sshcast.v1.SshcastService.Sign:input_type -> sshcast.v1.SignRequest
-	21, // 30: sshcast.v1.SshcastService.ConnectWorkstation:input_type -> sshcast.v1.ClientStreamMessage
-	19, // 31: sshcast.v1.SshcastService.ConnectRelay:input_type -> sshcast.v1.RelayStreamMessage
-	9,  // 32: sshcast.v1.SshcastService.GetIdentities:output_type -> sshcast.v1.GetIdentitiesResponse
-	11, // 33: sshcast.v1.SshcastService.Sign:output_type -> sshcast.v1.SignResponse
-	22, // 34: sshcast.v1.SshcastService.ConnectWorkstation:output_type -> sshcast.v1.ServerStreamMessage
-	20, // 35: sshcast.v1.SshcastService.ConnectRelay:output_type -> sshcast.v1.ServerToRelayMessage
-	32, // [32:36] is the sub-list for method output_type
-	28, // [28:32] is the sub-list for method input_type
-	28, // [28:28] is the sub-list for extension type_name
-	28, // [28:28] is the sub-list for extension extendee
-	0,  // [0:28] is the sub-list for field type_name
+	2,  // 1: sshcast.v1.NodeGrant.user_cert:type_name -> sshcast.v1.UserCert
+	8,  // 2: sshcast.v1.PublicKeyListPayload.keys:type_name -> sshcast.v1.PublicKey
+	4,  // 3: sshcast.v1.WorkstationEncryptedKeys.encrypted_keys:type_name -> sshcast.v1.EncryptedEnvelope
+	3,  // 4: sshcast.v1.NodeAuth.grant:type_name -> sshcast.v1.NodeGrant
+	9,  // 5: sshcast.v1.ProcessContext.ancestors:type_name -> sshcast.v1.ProcessAncestor
+	7,  // 6: sshcast.v1.GetIdentitiesRequest.auth:type_name -> sshcast.v1.NodeAuth
+	8,  // 7: sshcast.v1.GetIdentitiesResponse.keys:type_name -> sshcast.v1.PublicKey
+	6,  // 8: sshcast.v1.GetIdentitiesResponse.encrypted_key_sets:type_name -> sshcast.v1.WorkstationEncryptedKeys
+	10, // 9: sshcast.v1.SignRequestPayload.process_context:type_name -> sshcast.v1.ProcessContext
+	11, // 10: sshcast.v1.SignRequestPayload.ssh_auth_context:type_name -> sshcast.v1.SshAuthContext
+	10, // 11: sshcast.v1.SignRequest.process_context:type_name -> sshcast.v1.ProcessContext
+	11, // 12: sshcast.v1.SignRequest.ssh_auth_context:type_name -> sshcast.v1.SshAuthContext
+	3,  // 13: sshcast.v1.SignRequest.relay_grant:type_name -> sshcast.v1.NodeGrant
+	7,  // 14: sshcast.v1.SignRequest.auth:type_name -> sshcast.v1.NodeAuth
+	4,  // 15: sshcast.v1.SignRequest.encrypted_payload:type_name -> sshcast.v1.EncryptedEnvelope
+	4,  // 16: sshcast.v1.SignResponse.encrypted_payload:type_name -> sshcast.v1.EncryptedEnvelope
+	3,  // 17: sshcast.v1.SignResponse.client_grant:type_name -> sshcast.v1.NodeGrant
+	8,  // 18: sshcast.v1.WorkstationStatus.keys:type_name -> sshcast.v1.PublicKey
+	4,  // 19: sshcast.v1.WorkstationStatus.encrypted_keys:type_name -> sshcast.v1.EncryptedEnvelope
+	21, // 20: sshcast.v1.RelayZellijStatusPayload.sessions:type_name -> sshcast.v1.ZellijSessionInfo
+	21, // 21: sshcast.v1.RelayZellijStatus.sessions:type_name -> sshcast.v1.ZellijSessionInfo
+	4,  // 22: sshcast.v1.RelayZellijStatus.encrypted_status:type_name -> sshcast.v1.EncryptedEnvelope
+	3,  // 23: sshcast.v1.RelayZellijStatus.relay_grant:type_name -> sshcast.v1.NodeGrant
+	23, // 24: sshcast.v1.ZellijHostList.hosts:type_name -> sshcast.v1.RelayZellijStatus
+	1,  // 25: sshcast.v1.ZellijTunnelFrame.frame_type:type_name -> sshcast.v1.ZellijFrameType
+	3,  // 26: sshcast.v1.ZellijTunnelFrame.sender_grant:type_name -> sshcast.v1.NodeGrant
+	7,  // 27: sshcast.v1.RelayStreamMessage.auth_handshake:type_name -> sshcast.v1.NodeAuth
+	23, // 28: sshcast.v1.RelayStreamMessage.zellij_status:type_name -> sshcast.v1.RelayZellijStatus
+	25, // 29: sshcast.v1.RelayStreamMessage.zellij_frame:type_name -> sshcast.v1.ZellijTunnelFrame
+	25, // 30: sshcast.v1.ServerToRelayMessage.zellij_frame:type_name -> sshcast.v1.ZellijTunnelFrame
+	7,  // 31: sshcast.v1.ClientStreamMessage.auth_handshake:type_name -> sshcast.v1.NodeAuth
+	18, // 32: sshcast.v1.ClientStreamMessage.status:type_name -> sshcast.v1.WorkstationStatus
+	19, // 33: sshcast.v1.ClientStreamMessage.sign_ack:type_name -> sshcast.v1.SignAck
+	17, // 34: sshcast.v1.ClientStreamMessage.sign_response:type_name -> sshcast.v1.SignResponse
+	25, // 35: sshcast.v1.ClientStreamMessage.zellij_frame:type_name -> sshcast.v1.ZellijTunnelFrame
+	15, // 36: sshcast.v1.ServerStreamMessage.sign_request:type_name -> sshcast.v1.SignRequest
+	20, // 37: sshcast.v1.ServerStreamMessage.cancel_sign_request:type_name -> sshcast.v1.CancelSignRequest
+	24, // 38: sshcast.v1.ServerStreamMessage.zellij_host_list:type_name -> sshcast.v1.ZellijHostList
+	25, // 39: sshcast.v1.ServerStreamMessage.zellij_frame:type_name -> sshcast.v1.ZellijTunnelFrame
+	12, // 40: sshcast.v1.SshcastService.GetIdentities:input_type -> sshcast.v1.GetIdentitiesRequest
+	15, // 41: sshcast.v1.SshcastService.Sign:input_type -> sshcast.v1.SignRequest
+	28, // 42: sshcast.v1.SshcastService.ConnectWorkstation:input_type -> sshcast.v1.ClientStreamMessage
+	26, // 43: sshcast.v1.SshcastService.ConnectRelay:input_type -> sshcast.v1.RelayStreamMessage
+	13, // 44: sshcast.v1.SshcastService.GetIdentities:output_type -> sshcast.v1.GetIdentitiesResponse
+	17, // 45: sshcast.v1.SshcastService.Sign:output_type -> sshcast.v1.SignResponse
+	29, // 46: sshcast.v1.SshcastService.ConnectWorkstation:output_type -> sshcast.v1.ServerStreamMessage
+	27, // 47: sshcast.v1.SshcastService.ConnectRelay:output_type -> sshcast.v1.ServerToRelayMessage
+	44, // [44:48] is the sub-list for method output_type
+	40, // [40:44] is the sub-list for method input_type
+	40, // [40:40] is the sub-list for extension type_name
+	40, // [40:40] is the sub-list for extension extendee
+	0,  // [0:40] is the sub-list for field type_name
 }
 
 func init() { file_sshcast_v1_sshcast_proto_init() }
@@ -1965,17 +2688,17 @@ func file_sshcast_v1_sshcast_proto_init() {
 	if File_sshcast_v1_sshcast_proto != nil {
 		return
 	}
-	file_sshcast_v1_sshcast_proto_msgTypes[17].OneofWrappers = []any{
+	file_sshcast_v1_sshcast_proto_msgTypes[24].OneofWrappers = []any{
 		(*RelayStreamMessage_AuthHandshake)(nil),
 		(*RelayStreamMessage_ZellijStatus)(nil),
 		(*RelayStreamMessage_ZellijFrame)(nil),
 	}
-	file_sshcast_v1_sshcast_proto_msgTypes[18].OneofWrappers = []any{
+	file_sshcast_v1_sshcast_proto_msgTypes[25].OneofWrappers = []any{
 		(*ServerToRelayMessage_ServerHeartbeatEpochMs)(nil),
 		(*ServerToRelayMessage_RefreshSessions)(nil),
 		(*ServerToRelayMessage_ZellijFrame)(nil),
 	}
-	file_sshcast_v1_sshcast_proto_msgTypes[19].OneofWrappers = []any{
+	file_sshcast_v1_sshcast_proto_msgTypes[26].OneofWrappers = []any{
 		(*ClientStreamMessage_AuthHandshake)(nil),
 		(*ClientStreamMessage_Status)(nil),
 		(*ClientStreamMessage_SignAck)(nil),
@@ -1983,7 +2706,7 @@ func file_sshcast_v1_sshcast_proto_init() {
 		(*ClientStreamMessage_RequestZellijHosts)(nil),
 		(*ClientStreamMessage_ZellijFrame)(nil),
 	}
-	file_sshcast_v1_sshcast_proto_msgTypes[20].OneofWrappers = []any{
+	file_sshcast_v1_sshcast_proto_msgTypes[27].OneofWrappers = []any{
 		(*ServerStreamMessage_SignRequest)(nil),
 		(*ServerStreamMessage_CancelSignRequest)(nil),
 		(*ServerStreamMessage_ServerHeartbeatEpochMs)(nil),
@@ -1996,7 +2719,7 @@ func file_sshcast_v1_sshcast_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_sshcast_v1_sshcast_proto_rawDesc), len(file_sshcast_v1_sshcast_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   22,
+			NumMessages:   28,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

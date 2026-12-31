@@ -28,8 +28,28 @@ message NodeGrant {
   bytes node_pubkey = 5;            // 32-byte Ed25519 node public key
   uint64 issued_at_unix_sec = 6;
   uint64 expires_at_unix_sec = 7;   // 0 = no expiration
-  bytes user_signature = 8;         // 64-byte Ed25519 signature by user_privkey
+  bytes user_signature = 8;         // 64-byte Ed25519 or 3406-byte v2 hybrid signature by user_privkey
   UserCert user_cert = 9;           // Optional operator-signed certificate authorizing user_pubkey
+  bytes user_enc_pubkey = 10;       // 1282-byte v3 Hybrid ECDH P-384 + ML-KEM-768 user E2EE public key
+}
+
+// End-to-end encrypted AEAD envelope (version 3: ChaCha20-Poly1305, optional Hybrid P-384 + ML-KEM-768 encapsulation).
+message EncryptedEnvelope {
+  uint32 version = 1;               // Protocol E2EE version (3)
+  bytes kem_encapsulation = 2;      // 1186-byte [0x02 || P384_SEC1(97) || MLKEM768_CT(1088)] when KEM-sealed; empty for symmetric
+  bytes nonce = 3;                  // 12-byte ChaCha20-Poly1305 nonce
+  bytes ciphertext = 4;             // Ciphertext + 16-byte Poly1305 authentication tag
+}
+
+message PublicKeyListPayload {
+  repeated PublicKey keys = 1;
+}
+
+message WorkstationEncryptedKeys {
+  string node_id = 1;
+  EncryptedEnvelope encrypted_keys = 2;
+  repeated bytes key_tags = 3;      // Blinded 32-byte HMAC routing tags
+  uint64 updated_at_unix_ms = 4;
 }
 
 // Attached to RPC calls to prove possession of node_privkey.
@@ -79,6 +99,16 @@ message GetIdentitiesRequest {
 
 message GetIdentitiesResponse {
   repeated PublicKey keys = 1;
+  repeated WorkstationEncryptedKeys encrypted_key_sets = 2;
+}
+
+message SignRequestPayload {
+  bytes key_blob = 1;
+  bytes data = 2;                   // Raw SSH challenge payload to sign
+  uint32 flags = 3;                 // SSH_AGENT_RSA_SHA2_256 (2), SSH_AGENT_RSA_SHA2_512 (4)
+  ProcessContext process_context = 4;
+  SshAuthContext ssh_auth_context = 5;
+  bytes relay_reply_kem_pubkey = 6; // Ephemeral 1282-byte Hybrid KEM pubkey for encrypting SignResponse
 }
 
 // 2. Relay -> Server -> Client: Request cryptographic signature
@@ -91,8 +121,17 @@ message SignRequest {
   ProcessContext process_context = 6;
   SshAuthContext ssh_auth_context = 7;
   NodeGrant relay_grant = 8;        // Verified end-to-end by sshcast-client
-  bytes relay_signature = 9;        // Ed25519 signature by relay's node_privkey over fields 1..8
+  bytes relay_signature = 9;        // Signature by relay's node_privkey
   NodeAuth auth = 10;               // RPC caller authentication verified by sshcast-server
+  bytes key_tag = 11;               // Blinded 32-byte HMAC routing tag for v3 E2EE
+  EncryptedEnvelope encrypted_payload = 12; // Encrypted SignRequestPayload for v3 E2EE
+}
+
+message SignResponsePayload {
+  bool approved = 1;
+  bytes signature_blob = 2;         // Raw SSH wire format signature
+  string error_message = 3;
+  string handled_by_node_id = 4;
 }
 
 message SignResponse {
@@ -101,14 +140,20 @@ message SignResponse {
   bytes signature_blob = 3;         // Raw SSH wire format signature
   string error_message = 4;
   string handled_by_node_id = 5;
+  EncryptedEnvelope encrypted_payload = 6; // Encrypted SignResponsePayload for v3 E2EE
+  NodeGrant client_grant = 7;       // Verified end-to-end by sshcast-relay
+  bytes client_signature = 8;       // Signature by approving workstation's node_privkey
 }
 
 // 3. Bidirectional Stream: Client <-> Server
 message WorkstationStatus {
   uint64 last_input_epoch_ms = 1;
   bool force_active = 2;
-  string os = 3;                    // "macos", "windows", "linux"
-  repeated PublicKey keys = 4;      // Filtered local public keys
+  string os = 3;                    // "macos", "windows", "linux" (omitted when report_presence=false)
+  repeated PublicKey keys = 4;      // Empty in v3 E2EE
+  repeated bytes key_tags = 5;      // Blinded 32-byte HMAC routing tags
+  EncryptedEnvelope encrypted_keys = 6; // Encrypted PublicKeyListPayload (symmetric under identities_key)
+  uint64 keys_updated_at_unix_ms = 7;
 }
 
 // Immediate automated receipt sent by sshcast-client within <1.5s of receiving SignRequest
@@ -128,6 +173,7 @@ enum ZellijFrameType {
   ZELLIJ_FRAME_TYPE_CLOSE = 3;
   ZELLIJ_FRAME_TYPE_P2P_OFFER = 4;
   ZELLIJ_FRAME_TYPE_P2P_ANSWER = 5;
+  ZELLIJ_FRAME_TYPE_OPEN_ACK = 6;
 }
 
 message ZellijSessionInfo {
@@ -136,11 +182,19 @@ message ZellijSessionInfo {
   bool exited = 3;
 }
 
+message RelayZellijStatusPayload {
+  bool zellij_enabled = 1;
+  repeated ZellijSessionInfo sessions = 2;
+}
+
 message RelayZellijStatus {
   string node_id = 1;
   bool zellij_enabled = 2;
   repeated ZellijSessionInfo sessions = 3;
   uint64 updated_at_unix_ms = 4;
+  EncryptedEnvelope encrypted_status = 5;
+  NodeGrant relay_grant = 6;
+  bytes relay_signature = 7;
 }
 
 message ZellijHostList {
@@ -156,6 +210,7 @@ message ZellijTunnelFrame {
   string error_message = 6;
   NodeGrant sender_grant = 7;
   bytes sender_signature = 8;
+  uint64 seq = 9;
 }
 
 message RelayStreamMessage {

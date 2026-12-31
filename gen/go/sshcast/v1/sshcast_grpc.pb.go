@@ -29,9 +29,12 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type SshcastServiceClient interface {
+	// Called by sshcast-relay
 	GetIdentities(ctx context.Context, in *GetIdentitiesRequest, opts ...grpc.CallOption) (*GetIdentitiesResponse, error)
 	Sign(ctx context.Context, in *SignRequest, opts ...grpc.CallOption) (*SignResponse, error)
+	// Persistent bidirectional stream maintained by sshcast-client
 	ConnectWorkstation(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[ClientStreamMessage, ServerStreamMessage], error)
+	// Persistent bidirectional stream maintained by sshcast-relay when Zellij service is enabled
 	ConnectRelay(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[RelayStreamMessage, ServerToRelayMessage], error)
 }
 
@@ -93,9 +96,12 @@ type SshcastService_ConnectRelayClient = grpc.BidiStreamingClient[RelayStreamMes
 // All implementations must embed UnimplementedSshcastServiceServer
 // for forward compatibility.
 type SshcastServiceServer interface {
+	// Called by sshcast-relay
 	GetIdentities(context.Context, *GetIdentitiesRequest) (*GetIdentitiesResponse, error)
 	Sign(context.Context, *SignRequest) (*SignResponse, error)
+	// Persistent bidirectional stream maintained by sshcast-client
 	ConnectWorkstation(grpc.BidiStreamingServer[ClientStreamMessage, ServerStreamMessage]) error
+	// Persistent bidirectional stream maintained by sshcast-relay when Zellij service is enabled
 	ConnectRelay(grpc.BidiStreamingServer[RelayStreamMessage, ServerToRelayMessage]) error
 	mustEmbedUnimplementedSshcastServiceServer()
 }
@@ -120,7 +126,7 @@ func (UnimplementedSshcastServiceServer) ConnectRelay(grpc.BidiStreamingServer[R
 	return status.Error(codes.Unimplemented, "method ConnectRelay not implemented")
 }
 func (UnimplementedSshcastServiceServer) mustEmbedUnimplementedSshcastServiceServer() {}
-func (UnimplementedSshcastServiceServer) testEmbeddedByValue()                         {}
+func (UnimplementedSshcastServiceServer) testEmbeddedByValue()                        {}
 
 // UnsafeSshcastServiceServer may be embedded to opt out of forward compatibility for this service.
 // Use of this interface is not recommended, as added methods to SshcastServiceServer will

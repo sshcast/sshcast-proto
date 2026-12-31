@@ -6,6 +6,7 @@ pub mod bundle;
 pub mod crypto;
 pub(crate) mod des3_pem;
 pub mod dns;
+pub mod e2ee;
 pub(crate) mod ecdsa_ssh;
 pub(crate) mod openssh_cipher;
 pub mod p2p;
@@ -50,6 +51,7 @@ mod tests {
             expires_at_unix_sec: 1_800_000_000,
             user_signature: Vec::new(),
             user_cert: None,
+            user_enc_pubkey: Vec::new(),
         };
 
         sign_node_grant(&mut grant, &user_sk);
@@ -110,6 +112,8 @@ mod tests {
             relay_grant: Some(grant.clone()),
             relay_signature: Vec::new(),
             auth: Some(auth),
+            key_tag: Vec::new(),
+            encrypted_payload: None,
         };
 
         sign_sign_request(&mut req, &relay_sk).unwrap();
@@ -189,6 +193,7 @@ mod tests {
             expires_at_unix_sec: 0,
             user_signature: Vec::new(),
             user_cert: None,
+            user_enc_pubkey: Vec::new(),
         };
         sign_node_grant(&mut grant, &user_sk);
 
@@ -219,6 +224,7 @@ mod tests {
             expires_at_unix_sec: 0,
             user_signature: Vec::new(),
             user_cert: None,
+            user_enc_pubkey: Vec::new(),
         };
         sign_node_grant(&mut grant_v2, &user_v2);
         let bundle_v2 = EnrollmentBundle::new(
@@ -237,14 +243,20 @@ mod tests {
     #[test]
     fn test_zellij_p2p_signing_stun_and_cipher() {
         use super::crypto::{sign_zellij_tunnel_frame, verify_zellij_tunnel_frame};
+        use super::e2ee::{derive_user_e2ee_keys, HybridKemKeypair};
         use super::p2p::{
-            build_stun_binding_request, derive_p2p_session_keys, parse_stun_binding_response,
-            P2pEndpointHandshake, P2pStreamCipher, STUN_ATTR_XOR_MAPPED_ADDRESS,
-            STUN_BINDING_RESPONSE, STUN_MAGIC_COOKIE,
+            build_stun_binding_request, derive_p2p_connection_keys, derive_zellij_tunnel_keys,
+            open_zellij_tunnel_frame, parse_stun_binding_response, seal_zellij_tunnel_frame,
+            P2pAeadStreamState, P2pAnswerHandshake, P2pCandidatesPayload, P2pEndpointHandshake,
+            ZellijOpenAck, ZellijOpenInit, STUN_ATTR_XOR_MAPPED_ADDRESS, STUN_BINDING_RESPONSE,
+            STUN_MAGIC_COOKIE, ZELLIJ_DIR_C2R, ZELLIJ_DIR_R2C,
         };
         use super::v1::{ZellijFrameType, ZellijTunnelFrame};
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine;
 
         let user_sk = IdentitySigningKey::from_ed25519_seed(&[0x11; 32]);
+        let user_e2ee = derive_user_e2ee_keys(&user_sk.seed_bytes());
         let client_sk = IdentitySigningKey::from_ed25519_seed(&[0x22; 32]);
         let relay_sk = IdentitySigningKey::from_ed25519_seed(&[0x33; 32]);
 
@@ -258,6 +270,7 @@ mod tests {
             expires_at_unix_sec: 0,
             user_signature: Vec::new(),
             user_cert: None,
+            user_enc_pubkey: user_e2ee.user_enc_keypair.public_key_bytes(),
         };
         sign_node_grant(&mut client_grant, &user_sk);
 
@@ -271,12 +284,92 @@ mod tests {
             expires_at_unix_sec: 0,
             user_signature: Vec::new(),
             user_cert: None,
+            user_enc_pubkey: user_e2ee.user_enc_keypair.public_key_bytes(),
         };
         sign_node_grant(&mut relay_grant, &user_sk);
 
+        // Relayed tunnel OPEN / OPEN_ACK + AEAD DATA roundtrip
+        let open_kp = HybridKemKeypair::generate();
+        let open_init = ZellijOpenInit {
+            client_eph_kem_pubkey_b64: URL_SAFE_NO_PAD.encode(open_kp.public_key_slice()),
+            client_salt_b64: URL_SAFE_NO_PAD.encode([0x12u8; 32]),
+        };
+        let mut open_frame = ZellijTunnelFrame {
+            tunnel_id: "tun-1".to_string(),
+            relay_node_id: "sunduk.stingr.net".to_string(),
+            client_node_id: "bandura".to_string(),
+            frame_type: ZellijFrameType::Open as i32,
+            payload: open_init.to_bytes(),
+            error_message: String::new(),
+            sender_grant: Some(client_grant.clone()),
+            sender_signature: Vec::new(),
+            seq: 0,
+        };
+        sign_zellij_tunnel_frame(&mut open_frame, &client_sk).unwrap();
+        let (ack_encap, ack_ss) =
+            super::e2ee::hybrid_kem_encapsulate(open_kp.public_key_slice()).unwrap();
+        let ack_body = ZellijOpenAck {
+            relay_kem_encapsulation_b64: URL_SAFE_NO_PAD.encode(&ack_encap),
+            relay_salt_b64: URL_SAFE_NO_PAD.encode([0x34u8; 32]),
+        };
+        let mut ack_frame = ZellijTunnelFrame {
+            tunnel_id: "tun-1".to_string(),
+            relay_node_id: "sunduk.stingr.net".to_string(),
+            client_node_id: "bandura".to_string(),
+            frame_type: ZellijFrameType::OpenAck as i32,
+            payload: ack_body.to_bytes(),
+            error_message: String::new(),
+            sender_grant: Some(relay_grant.clone()),
+            sender_signature: Vec::new(),
+            seq: 0,
+        };
+        sign_zellij_tunnel_frame(&mut ack_frame, &relay_sk).unwrap();
+        let dec_ss = open_kp.decapsulate(&ack_encap).unwrap();
+        assert_eq!(*ack_ss, *dec_ss);
+        let (c2r_k, r2c_k) = derive_zellij_tunnel_keys(
+            "tun-1",
+            "bandura",
+            "sunduk.stingr.net",
+            &dec_ss,
+            &open_frame.sender_signature,
+            &ack_frame.sender_signature,
+            &[0x12u8; 32],
+            &[0x34u8; 32],
+        );
+        let ct = seal_zellij_tunnel_frame(
+            &c2r_k,
+            "tun-1",
+            ZellijFrameType::Data as i32,
+            ZELLIJ_DIR_C2R,
+            0,
+            b"GET /work HTTP/1.1\r\n\r\n",
+        );
+        let pt = open_zellij_tunnel_frame(
+            &c2r_k,
+            "tun-1",
+            ZellijFrameType::Data as i32,
+            ZELLIJ_DIR_C2R,
+            0,
+            &ct,
+        )
+        .unwrap();
+        assert_eq!(pt, b"GET /work HTTP/1.1\r\n\r\n");
+        assert!(open_zellij_tunnel_frame(
+            &r2c_k,
+            "tun-1",
+            ZellijFrameType::Data as i32,
+            ZELLIJ_DIR_C2R,
+            0,
+            &ct
+        )
+        .is_err());
+
+        // Direct P2P Hybrid KEM offer/answer + per-connection salt AEAD framing
+        let offer_kp = HybridKemKeypair::generate();
         let offer_hs = P2pEndpointHandshake::new(
             vec!["192.168.1.10:50001".to_string()],
             vec!["203.0.113.10:50002".to_string()],
+            offer_kp.public_key_slice(),
         );
         let mut offer_frame = ZellijTunnelFrame {
             tunnel_id: "p2p-1".to_string(),
@@ -287,6 +380,7 @@ mod tests {
             error_message: String::new(),
             sender_grant: Some(client_grant.clone()),
             sender_signature: Vec::new(),
+            seq: 0,
         };
         sign_zellij_tunnel_frame(&mut offer_frame, &client_sk).unwrap();
         assert!(verify_zellij_tunnel_frame(
@@ -297,10 +391,17 @@ mod tests {
         )
         .is_ok());
 
-        let answer_hs = P2pEndpointHandshake::new(
-            vec!["192.168.1.20:60001".to_string()],
-            vec!["198.51.100.20:60002".to_string()],
-        );
+        let relay_cands = P2pCandidatesPayload {
+            tcp_candidates: vec!["192.168.1.20:60001".to_string()],
+            udp_candidates: vec!["198.51.100.20:60002".to_string()],
+        };
+        let (answer_hs, relay_master) = P2pAnswerHandshake::seal_from_offer(
+            "p2p-1",
+            &offer_hs,
+            &offer_frame.sender_signature,
+            &relay_cands,
+        )
+        .unwrap();
         let mut answer_frame = ZellijTunnelFrame {
             tunnel_id: "p2p-1".to_string(),
             relay_node_id: "sunduk.stingr.net".to_string(),
@@ -310,6 +411,7 @@ mod tests {
             error_message: String::new(),
             sender_grant: Some(relay_grant.clone()),
             sender_signature: Vec::new(),
+            seq: 0,
         };
         sign_zellij_tunnel_frame(&mut answer_frame, &relay_sk).unwrap();
         assert!(verify_zellij_tunnel_frame(
@@ -320,23 +422,26 @@ mod tests {
         )
         .is_ok());
 
-        let (c_tok, r_tok, key) = derive_p2p_session_keys(
-            "p2p-1",
-            &offer_hs,
-            &offer_frame.sender_signature,
-            &answer_hs,
-            &answer_frame.sender_signature,
-        );
-        assert_ne!(c_tok, r_tok);
+        let (opened_cands, client_master) = answer_hs
+            .open_with_offer_key("p2p-1", &offer_kp, &offer_frame.sender_signature)
+            .unwrap();
+        assert_eq!(opened_cands, relay_cands);
+        assert_eq!(*client_master, *relay_master);
 
-        let mut enc = P2pStreamCipher::new(key, b"c2r");
-        let mut dec = P2pStreamCipher::new(key, b"c2r");
-        let mut buf = b"GET /work HTTP/1.1\r\nHost: 127.0.0.1:8082\r\n\r\n".to_vec();
-        let orig = buf.clone();
-        enc.apply_keystream(&mut buf);
-        assert_ne!(buf, orig);
-        dec.apply_keystream(&mut buf);
-        assert_eq!(buf, orig);
+        let (c_tok1, r_tok1, c2r_k1, _r2c_k1) =
+            derive_p2p_connection_keys(&client_master, &[0x01; 32], &[0x02; 32]);
+        let (_c_tok2, _r_tok2, c2r_k2, _r2c_k2) =
+            derive_p2p_connection_keys(&client_master, &[0x03; 32], &[0x04; 32]);
+        assert_ne!(*c_tok1, *r_tok1);
+        assert_ne!(*c2r_k1, *c2r_k2);
+
+        let mut tx = P2pAeadStreamState::new(*c2r_k1, ZELLIJ_DIR_C2R);
+        let mut rx = P2pAeadStreamState::new(*c2r_k1, ZELLIJ_DIR_C2R);
+        let orig = b"GET /work HTTP/1.1\r\nHost: 127.0.0.1:8082\r\n\r\n";
+        let framed = tx.seal_frame(orig).unwrap();
+        assert_eq!(rx.open_frame(&framed[4..]).unwrap(), orig);
+        assert!(rx.open_frame(&framed[4..]).is_err());
+        let _ = ZELLIJ_DIR_R2C;
 
         // STUN Binding Request + XOR-MAPPED-ADDRESS Response
         let (_req_pkt, tx_id) = build_stun_binding_request();
@@ -686,6 +791,7 @@ O/ovlk9wRix3IoPnrJfrDxYCOePLCipAMH2xbnNOPT+xA2MZg8a/tTAcFM+f9uEq
             expires_at_unix_sec: 0,
             user_signature: Vec::new(),
             user_cert: Some(decoded_cert),
+            user_enc_pubkey: Vec::new(),
         };
         sign_node_grant(&mut grant, &user_sk);
         assert!(verify_node_grant(&grant, 1_750_000_000).is_ok());
@@ -1017,6 +1123,7 @@ O/ovlk9wRix3IoPnrJfrDxYCOePLCipAMH2xbnNOPT+xA2MZg8a/tTAcFM+f9uEq
             expires_at_unix_sec: 1_800_000_000,
             user_signature: Vec::new(),
             user_cert: Some(decoded_cert),
+            user_enc_pubkey: Vec::new(),
         };
         sign_node_grant(&mut relay_grant, &user_sk);
         assert_eq!(relay_grant.user_signature.len(), V2_SIG_LEN);
@@ -1057,6 +1164,8 @@ O/ovlk9wRix3IoPnrJfrDxYCOePLCipAMH2xbnNOPT+xA2MZg8a/tTAcFM+f9uEq
             relay_grant: Some(relay_grant.clone()),
             relay_signature: Vec::new(),
             auth: Some(auth.clone()),
+            key_tag: Vec::new(),
+            encrypted_payload: None,
         };
         sign_sign_request(&mut sreq, &relay_sk).unwrap();
         assert_eq!(sreq.relay_signature.len(), V2_SIG_LEN);
@@ -1082,6 +1191,7 @@ O/ovlk9wRix3IoPnrJfrDxYCOePLCipAMH2xbnNOPT+xA2MZg8a/tTAcFM+f9uEq
             expires_at_unix_sec: 0,
             user_signature: Vec::new(),
             user_cert: None,
+            user_enc_pubkey: Vec::new(),
         };
         sign_node_grant(&mut mixed_client_grant, &mixed_user_v1);
         assert_eq!(mixed_client_grant.user_signature.len(), 64);
@@ -1096,6 +1206,7 @@ O/ovlk9wRix3IoPnrJfrDxYCOePLCipAMH2xbnNOPT+xA2MZg8a/tTAcFM+f9uEq
             error_message: String::new(),
             sender_grant: Some(mixed_client_grant),
             sender_signature: Vec::new(),
+            seq: 0,
         };
         sign_zellij_tunnel_frame(&mut zf, &client_sk).unwrap();
         assert_eq!(zf.sender_signature.len(), V2_SIG_LEN);
